@@ -31,8 +31,9 @@ IMAGE_BASE = 0x180000000
 TEXT_LO, TEXT_HI = 0x180001000, 0x18009EF86
 CODE_RESERVE = 0x40000
 MAGIC = 0x38523254          # 'T2R8'
-N_MIN, N_MAX = 8, 9         # supported slot counts: the spectator candidate list (FUN_1800344E0: own slot excluded, 8 ints in its 32-byte stack slot)
-                            # holds N - 1 <= 8 entries, so 9 is the last N that fits; below 8 the in-place stats rows and the 4-wide leftovers differ
+N_MIN, N_MAX = 8, 16        # supported slot counts. 9 was the last N whose spectator candidate list (FUN_1800344E0: own slot excluded, 8 ints in its
+                            # 32-byte stack slot) fit; from N = 10 slots8_misc moves that list to [rbp + 0x1C0] (16 ints). 10..16 are NOT verified in game
+                            # (the Expedition PR); below 8 the in-place stats rows and the 4-wide leftovers differ
 PROTO_BASE = 0x2A           # wire protocol version of N = 8 (the original 4-slot client: 0x29); N != 8 uses PROTO_BASE + (N - 8)
 
 

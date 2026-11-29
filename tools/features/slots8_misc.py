@@ -170,6 +170,29 @@ S8_stats_reset:
         assert new == old + 4
         S.patch_imm(va, old, bump(N, old), note)
 
+    # ================================================================================== spectator candidates past 8 (N >= 10)
+    # FUN_1800344E0, out-of-lives spectate: every other living slot goes into an int list at [rbp - 0x50] (0x180035009), then one is picked at
+    # random (0x1800350A4). That list is 8 ints (the 32 bytes below [rbp - 0x30], which hold other locals): with N - 1 > 8 candidates it
+    # overran them. The list moves to [rbp + 0x1C0] (16 ints up to the frame's 0x200-byte scratch end; sub rsp 0x578, rbp = rsp + 0x80):
+    # between the fill and the pick only the slot iterator dword at [rbp + 0x1B0] is live there (FUN_180051410 touches only that dword),
+    # the 12-byte use of [rbp + 0x1B0] and the [rbp + 0x1C0] / +0x1C8 users come after, on other paths. N <= 9 keeps the original bytes.
+    if N > 9:
+        assert N - 1 <= 16, "the moved spectator list holds 16 candidates"
+        S.asm("""
+# spectate: candidate k -> [rbp + 0x1C0 + 4k] (was [rbp - 0x50 + 4k]); then the displaced `jmp 0x180034FD0` (next slot)
+S8_spec_put:
+    mov dword ptr [rbp + rcx*4 + 0x1c0], eax
+    jmp V_180034fd0
+
+# spectate: the random pick reads the moved list; then the displaced `test edi, edi`
+S8_spec_get:
+    mov edi, dword ptr [rbp + rcx*4 + 0x1c0]
+    test edi, edi
+    jmp V_1800350aa
+""", "spec_list")
+        S.hook(0x180035009, 6, "S8_spec_put", f"spectate candidates: list moved to [rbp+0x1C0] ({N - 1} > 8 entries)")
+        S.hook(0x1800350A4, 6, "S8_spec_get", "spectate pick: read the moved list")
+
 
 GUARDS = [
     # stats readers / writers (rows 0..7 now live at ctx+0x2B98 + slot*12)

@@ -33,6 +33,7 @@ static const char *const INF_LOOK[5][2] = {           // = dc_data_patches INFEC
 static int exp_owns(void);                         // expedition.c: 1 = an Expedition match (its server ledger owns the infected)
 static void exp_inf_event(uint8_t sub, uint8_t a0, uint8_t a1, uint8_t a2);   // expedition.c: our spawn / kill reports, to op 0xA4
 static int exp_pick(float pos[3], float *yaw, uint8_t *target);              // expedition.c: spawn near the hottest district
+static int exp_spawner(void);                                                 // expedition.c: we run our district's infected (server's ihost=)
 
 typedef struct {
     int ok, on, raid, phase, wave, waves, alive, cap, want[5], nid, left, kills, wkills, wtotal, up, here, out, result, ended;
@@ -129,7 +130,7 @@ static int inf_live(void) {
 }
 static int inf_coop(void) { return inf_live() && !g_in.raid; }                   // is_teammate: Holdout = every player is an ally
 static int inf_hold_respawn(void) { return inf_coop() && !g_in_ended_sent && !g_in.result && (g_in.phase == 0 || g_in.phase == 1); }
-static int inf_is_host(void) { return *(volatile uint8_t *)VMA(HM_ROLE) == 1; }
+static int inf_is_host(void) { return exp_owns() ? exp_spawner() : *(volatile uint8_t *)VMA(HM_ROLE) == 1; }   // Expedition: the district spawner
 
 static void inf_log_native(const char *what, uint64_t r) {
     static uint64_t seen[16]; static int ns;
@@ -211,7 +212,7 @@ static void inf_recv(uint8_t type, uint32_t from, const uint8_t *buf, uint64_t l
         inf_kill_local(inf_find(id), "a peer saw it die");
         return;
     }
-    if (inf_is_host() || !pt_host_slot_ok(from)) return;          // spawns and positions come from the host only
+    if (inf_is_host() || (!exp_owns() && !pt_host_slot_ok(from))) return;   // spawns and positions come from the host only (Expedition: a district spawner)
     if (type == MSG_INF_SPAWN && len >= 21) {
         float p[3], yaw; memcpy(p, buf + 4, 12); memcpy(&yaw, buf + 16, 4);
         if (!__builtin_isfinite(p[0] + p[1] + p[2] + yaw)) return;

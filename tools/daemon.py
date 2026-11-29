@@ -9017,7 +9017,7 @@ class UdpRelay:
                 self._emit(data, a)
 
     def _known_sid(self, sid, now):
-        if not RELAY_STRICT:
+        if not RELAY_STRICT or EXP.is_vs_sid(sid):                # (a large Expedition run: every client is its own session)
             return True
         if self.strict_sids is None or now - self.strict_sids[0] > 2.0:
             self.strict_sids = (now, {match_sid(pl) for _, pl, *_ in MM.snapshot()})
@@ -9095,6 +9095,11 @@ class UdpRelay:
                     self.seen[k] = self.seen.get(k, 0) + 1
                     log("UDP", addr, f"03-keepalive {len(data)}B", data[:16].hex(" "))
                 self._relay_table(self.KA, data, addr, now)
+            elif len(data) >= 23 and op == 0x06 and EXP.is_vs_sid(struct.unpack_from("<I", data, 1)[0]):
+                # EXPEDITION large run: STATE [06][sid][f32 x y z yaw][u8 anim][u8 flags] -> 0x07 stand-ins (any other 0x06 goes on as before)
+                rep = EXP.state(data)
+                if rep is not None:
+                    self.send(rep, addr)
             elif len(data) >= 6 and op == 0x00:   # GAMEPLAY relay HELLO [00][u32 sid][u8 slot]
                 sid = struct.unpack_from("<I", data, 1)[0]; slot = data[5]
                 if not self._known_sid(sid, now):
@@ -9126,6 +9131,15 @@ class UdpRelay:
                 RELAY[(sid, src)] = addr
                 RELAY_TS[(sid, src)] = now
                 RELAY_STATS[(sid, src, dst)] += 1
+                routed = EXP.route(data)                              # a large Expedition run: re-addressed between the clients' views
+                if routed is not None:
+                    for bsid, pkt in routed:
+                        t = RELAY.get((bsid, 0))
+                        if t:
+                            self._emit(pkt, t)
+                        else:
+                            self.counters["no-target"] += 1
+                    return
                 # T2RO msg type: [02][sid][src][dst] + "T2RO" + u16 + type
                 if len(data) > 13 and data[7:11] == b"T2RO":
                     RELAY_TYPES[(src, dst, data[13], len(data))] += 1

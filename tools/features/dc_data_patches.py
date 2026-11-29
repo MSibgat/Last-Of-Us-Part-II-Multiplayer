@@ -1285,6 +1285,21 @@ if INFECTED_ON:
     MP_LEVEL_ADDS += ["actor " + a for a in INFECTED_MODEL_ACTORS + INFECTED_ANIM_ACTORS if "actor " + a not in MP_LEVEL_ADDS]
     MP_LEVEL_ADDS += ["sound-bank " + b for b in INFECTED_BANKS] + ["vox-character " + c for c in INFECTED_VOX]
     MP_LEVEL_ADDS += ["symbol =infected-runner-militia="] + ["symbol " + lk for v in INFECTED_LOOKS.values() for lk in v]
+# Skin packs (tools/skin_pack.py, tools/ext/skins.c): T2R_SKIN_LOOKS=<look>[,<look>...] loads those single-player looks of tools/skins.json into every
+# MP map (their symbol + every actor package), so a player's skin pack for one of them has a body to dress. Default empty: nothing changes. The
+# art of one Ellie outfit is tens of MB; keep the list short (the loading heap already peaks near its limit, see INFECTED_ON).
+SKIN_LOOKS = [x.strip() for x in os.environ.get("T2R_SKIN_LOOKS", "").split(",") if x.strip()]
+if SKIN_LOOKS:
+    import json as _json
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skins.json"), encoding="utf-8") as _f:
+        _skin_reg = _json.load(_f)["looks"]
+    _unknown = [lk for lk in SKIN_LOOKS if lk not in _skin_reg]
+    if _unknown:
+        raise SystemExit("T2R_SKIN_LOOKS: not in tools/skins.json: %s" % ", ".join(_unknown))
+    for lk in SKIN_LOOKS:
+        MP_LEVEL_ADDS += ["actor " + a for a in _skin_reg[lk] if "actor " + a not in MP_LEVEL_ADDS]
+        if "symbol " + lk not in MP_LEVEL_ADDS:
+            MP_LEVEL_ADDS.append("symbol " + lk)
 # First-Aid / revive foley as an ENGINE event (ext esfx_play: sfx-craft-health-kit-fast on the body, native occlusion / reverb / mix). The global `hud`
 # level already carries gbl-crafting (re/sp-parity.md); listing it here too is the same belt-and-braces as gbl-fight above. T2R_ENGINE_SFX_BANK=0 = off.
 if os.environ.get("T2R_ENGINE_SFX_BANK", "1") != "0":

@@ -3691,6 +3691,8 @@ static int cz_row_of_look(uint64_t look, int which);        // customize_compose
 static int cz_row_of_name(const char *look, int which);
 static uint64_t cz_bag_look_sid(uint64_t look);
 static int cz_spawn_field(char *fld, char saved[0x28], int body);
+static int skin_spawn_field(char *fld, char saved[0x28]);              // skins.c: an outside skin pack's look on our own spawn only
+static int skin_own_look(char out[0x28]);                              // skins.c
 static int cz_spawn_name(int body, const char *look, char out[0x28]);
 static void cz_net_send(uint8_t to);
 static void cz_net_recv(uint32_t slot, const uint8_t *buf, uint64_t len);
@@ -4646,8 +4648,9 @@ static uint64_t own_respawn_hook(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
         static char twin[0x28];
         const char *want = faction_looks_off() ? "-" : fl_name(g_fl.team, g_fl.seq ? g_fl.cur : g_fl.next);
         if (*want == '-' || strlen(want) > 0x27) want = ((const char *(*)(uint32_t))VMA(0x18004C420))(0);
-        static char czn[0x28];
-        if (cz_spawn_name(T2R_US, want, czn)) want = czn;
+        static char czn[0x28], skn[0x28];
+        if (skin_own_look(skn)) want = skn;                             // a skin pack (skins.c) wins over the customize / armour looks
+        else if (cz_spawn_name(T2R_US, want, czn)) want = czn;
         else if (armor_rig_twin_name(want, twin)) want = twin;
         if (strlen(want) <= 0x27) { strncpy(g_intro_look, want, 0x27); g_intro_look[0x27] = 0; }
     }
@@ -4656,7 +4659,7 @@ static uint64_t own_respawn_hook(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
     if (!faction_looks_off() && own && own[0x1e]) fl_art_count((const char *)(own + 0x1e), "own", g_fl.me);
     char saved[0x28];
     char *fld = own ? (char *)own + 0x1e : NULL;
-    int sw = cz_spawn_field(fld, saved, T2R_US) || armor_rig_swap_field(fld, saved, "own (spawn)", *(uint32_t *)VMA(0x180138090));
+    int sw = skin_spawn_field(fld, saved) || cz_spawn_field(fld, saved, T2R_US) || armor_rig_swap_field(fld, saved, "own (spawn)", *(uint32_t *)VMA(0x180138090));
     int orow = fld && fld[0] ? pist_row_of_name(fld) : -1;
     if (orow >= 0) { g_pist_spawn_look = orow; g_pist_spawn_slot = T2R_US; g_pist_own_row = orow; }
     comp_owner_check("before the own spawn");
@@ -69525,7 +69528,7 @@ static volatile LONG g_hm_busy, g_hm_have;   // request in flight / reply waitin
 // the real host stepped down and every client held a silent host for 15 s, then left. Every request carries the arm generation it was
 // asked in; a reply from an older generation is dropped.
 static volatile LONG g_hm_arm_gen, g_hm_rep_gen;
-static uint8_t g_hm_req[66], g_hm_rep[5];
+static uint8_t g_hm_req[66], g_hm_rep[6];          // [5] = the alive mask's high byte (slots 8..15) of a 9..16-slot match, else 0
 static float hm_now(void) {           // winmm's clock: steady_clock seconds (QPC), as float
     LARGE_INTEGER c, f;
     QueryPerformanceCounter(&c);
@@ -69555,8 +69558,9 @@ static DWORD WINAPI hm_worker(LPVOID arg) {
         memcpy(frame + 3, g_hm_req, sizeof g_hm_req);
         char rep[64];
         int got = t2r_rpc(&net, &a, frame, n + 2, rep, sizeof rep, 3000, 1500, 1500, NULL);
-        if (got >= 8 && rep[0] == 6 && rep[1] == 0 && (uint8_t)rep[2] == 0xE7) {
+        if (got >= 8 && (rep[0] == 6 || (rep[0] == 7 && got >= 9)) && rep[1] == 0 && (uint8_t)rep[2] == 0xE7) {
             memcpy(g_hm_rep, rep + 3, 5);
+            g_hm_rep[5] = rep[0] == 7 ? (uint8_t)rep[8] : 0;        // hostmig.py _reply: the high byte of a 9..16-slot alive mask
             res = 1;
             srv_mark_alive();
         }
@@ -69826,7 +69830,7 @@ static void feature_host_migration(void) {
     if (have == 2) { if (++hm_fails >= 2) { uint64_t d = now + t2r_backoff_ms(hm_fails - 1, 1000, 5000); if (next_ask < d) next_ask = d; } }
     else if (have == 1) hm_fails = 0;
     if (have == 1) {
-        int en = g_hm_rep[0], host = g_hm_rep[1], ep = g_hm_rep[2], alive = g_hm_rep[3], st = g_hm_rep[4];
+        int en = g_hm_rep[0], host = g_hm_rep[1], ep = g_hm_rep[2], alive = g_hm_rep[3] | g_hm_rep[5] << 8, st = g_hm_rep[4];
         if (en != srv_on) xlog("host migration: server %s", en ? "supports it" : "does not support it");
         g_hm_alive_mask = (uint32_t)alive; g_hm_alive_ms = now;
         srv_on = en;
@@ -70432,6 +70436,7 @@ static int ev_prompt_over(void) { return nr_prompt_hover() >= 0; }
 #include "rankbadge.c"         // the rank badge in front of EVERY player name (daemon op 0xBF rank table; lobby rows, vote roster, friends panel, scoreboard): rkb_draw / rkb_tick
 #include "clan13.c"            // the in-game CLAN page: roster / journal / raids from daemon op 0xB6 (to1/clan13, tools/features/clan13_widgets.py)
 #include "achieve_ui.c"         // the in-game ACHIEVEMENTS page over the clan page (to1/clanach, tools/features/achieve_widgets.py)
+#include "skins.c"             // skin packs: an outside skin's look on our own character only (tools/skin_pack.py, tools/skins.json)
 #include "customize.c"         // the CUSTOMIZE page: outfit per faction / sex / category (to1/customize, tools/features/customize_widgets.py, re/customize-1117.md)
 #include "pmunlock.c"          // the post-match UNLOCKS stage: the match's new achievements + CUSTOMIZE items (clan_widgets.py group "unlocks")
 #include "chat.c"             // the in-game chat: MATCH / TEAM / PARTY box between the lives and the parts counters, the ESC menu block + P FRIENDS (chat_widgets.py, re/chat-proposal-1123)
@@ -72531,6 +72536,7 @@ __declspec(dllexport) void t2r_tick(void) {
     PF(vz_tick());                              // broken helmet visor: face-shield sub-meshes hidden while g_visor_broken (t2r-no-visor-hide.txt = off)
     PF(feature_interrogation());                  // interrogation.c (does nothing outside Interrogation matches)
     PF(feature_survivors());                      // survivors.c (does nothing outside Survivors matches)
+    PF(feature_skins());                          // skins.c (reads the installed skin packs once, on a worker)
     PF(feature_infected());                       // infected.c (does nothing outside Holdout / Infested Raid matches)
     PF(feature_expedition());                     // expedition.c (does nothing outside Expedition matches)
     PF(feature_modepick());                       // modepick.c: the FIND MATCH mode box

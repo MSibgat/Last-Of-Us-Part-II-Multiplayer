@@ -563,7 +563,7 @@ class HostMigration:
                 # not part of this match any more
                 if slot in m.get("replaced", {}):
                     m.setdefault("replaced_told", {})[slot] = now
-                return bytes([1, m["host"], m["epoch"], self._alive_mask(m), ST_GIVE_UP])
+                return self._reply(m, ST_GIVE_UP)
             if m.get("pending"):
                 self._host_lost(mid, m, "successor asked")
             # a report only counts against the host the reporter is actually connected to: an
@@ -590,7 +590,7 @@ class HostMigration:
                     ho["ready"].add(slot)
                 self._handover_step(mid, m)
             state = ST_GIVE_UP if m["given_up"] else (ST_SUSPECT if m["silent"] else ST_HANDOVER if m.get("ho") else ST_NORMAL)
-            return bytes([1, m["host"], m["epoch"], self._alive_mask(m), state])
+            return self._reply(m, state)
 
     # ------------------------------------------------------------ decision
     def _host_dead(self, m, h):
@@ -621,6 +621,13 @@ class HostMigration:
 
     def _alive_mask(self, m):
         return sum(1 << s for s in range(len(m["players"])) if s not in m["gone"])
+
+    def _reply(self, m, state):
+        """0xE7 body. The alive mask is one byte on the wire (slots 0..7); a match with more than 8 slots (slots8.py N 9..16) appends its
+        high byte as a 6th byte (an old ext only ever plays 8-slot matches and never sees it). bytes() of a 9-slot mask used to raise."""
+        mask = self._alive_mask(m)
+        body = bytes([1, m["host"], m["epoch"], mask & 0xFF, state])
+        return body + bytes([(mask >> 8) & 0xFF]) if len(m["players"]) > 8 else body
 
     START_GRACE = 12.0          # seconds after the match start in which a polling host is never replaced on silence reports alone
 
