@@ -55,7 +55,7 @@ RULES = {
     "radar": (1, (1, 0), "RADAR"),                                             # 0 = the HUD radar is hidden for everybody
     "glim": (1, (1, 0), "GUN LIMITS"),                                         # 0 = no per-team gun limits (daemon gunlimit)
     # MATCH tab
-    "mode": (0, (0, 1, 2, 3, 4), "MODE"),                                      # row of tools/modes.json: 0 SUPPLY RAID, 1 INTERROGATION, 2 SURVIVORS, 3 HOLDOUT, 4 INFESTED RAID
+    "mode": (0, (0, 1, 2, 3, 4, 5), "MODE"),                                   # row of tools/modes.json: 0 SUPPLY RAID, 1 INTERROGATION, 2 SURVIVORS, 3 HOLDOUT, 4 INFESTED RAID, 5 EXPEDITION
     "time": (0, (0, 5, 10, 15, 20, 30), "MATCH TIME"),                         # minutes, 0 = the mode's default clock (Supply Raid only)
     "teams": (0, (0, 1, 2), "TEAMS"),                                          # 0 BALANCED, 1 HOST ASSIGNS, 2 PLAYERS PICK
     "late": (1, (1, 0), "LATE JOIN"),                                          # lobby members may join the running match
@@ -85,6 +85,15 @@ def clean_name(s):
 def norm_code(s):
     s = "".join(ch for ch in (s or "").upper() if ch.isalnum())
     return s.replace("0", "O").replace("1", "I")[:CODE_LEN]
+
+
+def _mode_on(row):
+    """modeq.enabled for a modes.json row (True when modeq cannot be imported: the lobby never breaks)."""
+    try:
+        import modeq
+        return modeq.enabled(row)
+    except Exception:                       # noqa: BLE001
+        return True
 
 
 class Lobby:
@@ -267,6 +276,8 @@ class Lobbies:
                 lb.pool = iv
                 if lb.map >= 0 and not iv >> lb.map & 1:
                     lb.map = MAP_VOTE               # the chosen map left the pool: back to a vote
+            elif k == "mode" and valid(k, iv) and not _mode_on(iv):
+                return lb, "modeoff"                # a gated mode (Expedition: needs the Seattle hub) while this server has it off
             elif valid(k, iv):
                 lb.rules[k] = iv
                 if k == "maxp" and len(lb.members) > iv:

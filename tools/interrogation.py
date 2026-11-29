@@ -85,6 +85,8 @@ class Interrogation:
             return "survivors"                # tools/survivors.py records it (daemon SURV.start)
         if m in ("holdout", "infested-raid"):
             return m                          # tools/infected.py records it (daemon INF.start)
+        if m == "expedition":
+            return m                          # tools/expedition.py records it (daemon EXP.start)
         if m == "rotate":
             self._rot += 1
             return MODES[self._rot % 2]       # first rotated match = interrogation

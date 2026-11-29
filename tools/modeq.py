@@ -26,6 +26,13 @@ except Exception:                                              # noqa: BLE001 - 
 NMODES = len(MODES)
 ANY = 255                              # wire value of QUICK MATCH (any mode)
 PREF_TTL = 3600.0                      # a picked mode is forgotten after an hour without a new pick
+GATED = {"expedition": "T2R_EXPEDITION"}   # modes that need a map most servers do not have (Expedition: the Seattle hub): off unless the env var is 1
+
+
+def enabled(m):
+    """Is mode row m playable on this server? A gated mode is never picked by QUICK MATCH and refused as a pick while its switch is off."""
+    v = GATED.get(MODES[m]) if 0 <= m < NMODES else None
+    return v is None or os.environ.get(v, "").strip() == "1"
 
 
 def forced():
@@ -42,7 +49,7 @@ class ModeQ:
         self.rr = 0                    # rotation for lobbies made only of ANY searchers (no mode has players waiting)
 
     def set(self, token, mode):
-        if not isinstance(mode, int) or not (0 <= mode < NMODES or mode == ANY):
+        if not isinstance(mode, int) or not (0 <= mode < NMODES or mode == ANY) or (mode != ANY and not enabled(mode)):
             return False
         with self.lock:
             self.pref[token] = (mode, self.now())
@@ -74,12 +81,13 @@ class ModeQ:
         # has players), then the oldest waiting; a lobby needs >= 2 players with the ANY ones counted in
         def key(m):
             return (-len(by[m]), ready.index(by[m][0]) if by[m] else len(ready))
-        live = [m for m in range(NMODES) if len(by[m]) + len(anys) >= 2]
-        if live and all(not by[m] for m in live):           # only ANY searchers: rotate so every mode gets matches
-            pick = (self.rr % NMODES)
+        on = [m for m in range(NMODES) if enabled(m)]
+        live = [m for m in on if len(by[m]) + len(anys) >= 2]
+        if live and all(not by[m] for m in live):           # only ANY searchers: rotate so every (playable) mode gets matches
+            pick = on[self.rr % len(on)]
             self.rr += 1
         else:
-            pick = min(live or range(NMODES), key=key)
+            pick = min(live or on, key=key)
         grp = set(by[pick]) | set(anys)
         return [t for t in ready if t in grp], MODES[pick]
 

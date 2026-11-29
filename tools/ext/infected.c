@@ -30,6 +30,10 @@ static const char *const INF_LOOK[5][2] = {           // = dc_data_patches INFEC
     {"runnermilitia-male-01", "runnermilitia-male-01"}, {"clickerfall-male-02", "clickerfall-female-02"},
     {"stalker-male-02", "stalker-female-01"}, {"shambler-01", "shambler-01"}, {"bloater-01", "bloater-01"}};
 
+static int exp_owns(void);                         // expedition.c: 1 = an Expedition match (its server ledger owns the infected)
+static void exp_inf_event(uint8_t sub, uint8_t a0, uint8_t a1, uint8_t a2);   // expedition.c: our spawn / kill reports, to op 0xA4
+static int exp_pick(float pos[3], float *yaw, uint8_t *target);              // expedition.c: spawn near the hottest district
+
 typedef struct {
     int ok, on, raid, phase, wave, waves, alive, cap, want[5], nid, left, kills, wkills, wtotal, up, here, out, result, ended;
 } inf_t;                                           // phase 0 pre, 1 wave / live, 2 break, 3 over; result 0 none, 1 won, 2 lost
@@ -113,6 +117,7 @@ static void in_parse(const char *t, inf_t *m) {
     m->ok = 1;
 }
 static void in_event(uint8_t sub, uint8_t a0, uint8_t a1, uint8_t a2) {
+    if (exp_owns()) { exp_inf_event(sub, a0, a1, a2); return; }
     if (g_in_qn >= (int)(sizeof g_in_q / sizeof g_in_q[0])) return;
     if (!++g_in_seq) g_in_seq = 1;
     g_in_q[g_in_qn].sub = sub; g_in_q[g_in_qn].a0 = a0; g_in_q[g_in_qn].a1 = a1; g_in_q[g_in_qn].a2 = a2; g_in_q[g_in_qn].seq = g_in_seq;
@@ -254,7 +259,7 @@ static void inf_host_tick(void) {
         for (int k = 0; k < 5; k++) {
             if (g_in.want[k] <= 0) continue;
             float pos[3], yaw; uint8_t tg;
-            if (!inf_pick(pos, &yaw, &tg)) break;
+            if (!(exp_owns() ? exp_pick(pos, &yaw, &tg) : inf_pick(pos, &yaw, &tg))) break;
             uint16_t id = (uint16_t)(g_in.nid ? g_in.nid : 1);
             uint8_t look = (uint8_t)(id & 1);
             if (inf_spawn_local(id, (uint8_t)k, look, pos, yaw, tg) < 0) { next_spawn = now + 5000; break; }
@@ -336,6 +341,7 @@ static void feature_infected(void) {
     if (g_no_inf < 0) inf_live();
     if (g_no_inf) return;
     if (!g_in_live_frame) { g_in_live_frame = g_t60; next_poll = g_frame; }
+    if (exp_owns()) goto run;                                         // Expedition: expedition.c fills g_in from its own server and owns banners / the end
     if (g_in.ok && !g_in.on) {
         if (g_frame >= next_poll && in_ask(0, 0, 0, 0, 0, 0)) next_poll = g_frame + 300;
         return;
@@ -375,6 +381,7 @@ static void feature_infected(void) {
             if (lo[0x2b94] && !lo[0x2ca4] && tm[0] > 0.0f && tm[1] < 90.0f) { tm[1] += 120.0f; tm[0] += 120.0f; }
         }
     }
+run:
     if (inf_is_host()) inf_host_tick(); else inf_client_tick();
     if (!(g_frame % 10)) {
         for (int i = 0; i < INF_MAX; i++) {                             // a copy died here: the kill is reported once and told to the others
@@ -400,7 +407,7 @@ static void feature_infected(void) {
     }
 }
 static void feature_infected_draw(void) {
-    if (!inf_live() || g_in_ended_sent || hud_hidden() || g_in.raid || g_in.result) return;
+    if (!inf_live() || exp_owns() || g_in_ended_sent || hud_hidden() || g_in.raid || g_in.result) return;
     char b[96];
     if (g_in.phase == 0) snprintf(b, sizeof b, "HOLDOUT  -  WAVE 1 IN %d s  -  SURVIVE %d WAVES", g_in.left, g_in.waves);
     else if (g_in.phase == 2) snprintf(b, sizeof b, "WAVE %d CLEARED  -  NEXT WAVE IN %d s", g_in.wave, g_in.left);

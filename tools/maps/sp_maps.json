@@ -5820,7 +5820,8 @@
     "bounds: measure the hub's outer edge (sp_bounds.py --write); Downtown's box covers only the north / south grid",
     "memory: load test on the patched heap; drop the freeway / hotel levels first if it does not fit",
     "spawns: 24+ respawn points (tools/spawns) and infected spawn points from the *-infected seed levels",
-    "art: map-pvp-seattle-hub image, matchflow name"
+    "art: map-pvp-seattle-hub image, matchflow name",
+    "expedition: t2r-expedition.txt next to the exe (tools/ext/expedition.c): district boxes for the 9 expedition.py DISTRICTS, the 4 EXITS' areas, 40 cache points (item spots spread over the districts) and the spore volumes of the sealed interiors"
    ]
   },
   {

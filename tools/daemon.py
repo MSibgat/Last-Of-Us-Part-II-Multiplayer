@@ -135,6 +135,7 @@ import lobbybook                              # stable search lobbies (tools/lob
 import interrogation                          # Interrogation game mode (tools/interrogation.py, T2R_MODE)
 import survivors                              # Survivors game mode (tools/survivors.py): rounds without respawns
 import infected                               # infected director: HOLDOUT / INFESTED RAID (tools/infected.py)
+import expedition                             # EXPEDITION: the Seattle supply run (tools/expedition.py)
 import gunlimit                               # per-team gun limits (tools/gunlimit.py): 1 Tactical Shotgun per team
 import social                                 # friends + parties (tools/social.py, op 0xD8/0xD9; re: header of social.py)
 import notices                                # server notices to players: update available / planned restart / free text (tools/notices.py)
@@ -2028,7 +2029,7 @@ def clan_finalize(token):
         _ach_before = clan.load(c, clan_key(c, token)) if achievements else None
         st, r = clan.apply_match(c, clan_key(c, token), mid, parts, left, counts, mult=mult if not left else 1.0,
                                  forgive=(mult > 1.0 and not left) or forgive_excused,
-                                 bottles=0 if left else max(0, min(int((counts or {}).get(33, 0)), 200)))      # label 33 = supply bottles picked up (Interrogation lockbox-phase drops); a left match: ProcessClanDay(0, 0)
+                                 bottles=0 if left else exp_bottles(mid, token, max(0, min(int((counts or {}).get(33, 0)), 200))))      # label 33 = supply bottles picked up (Interrogation lockbox-phase drops); a left match: ProcessClanDay(0, 0)
         CLAN_REBOOK.discard((token, mid))
         try:                                                         # this booking's raw numbers, for a later stint of the same match
             clan.snap_update(c, clan_key(c, token), mid, rejoined=False,
@@ -2298,6 +2299,7 @@ def match_end_via_reports(mid, now=None):
     INT.end(mid, 0xFF)
     SURV.end(mid, 0xFF)
     INF.end(mid, 0xFF)
+    EXP.end(mid, 0xFF)
     GL.end(mid)
     def _free(p0=players[0], m=mid, pl=list(players)):
         MM.drop(m)
@@ -5786,6 +5788,8 @@ class MatchMaker:
                 SURV.roster(mid, pl, lambda i, _m=mid, _p=list(pl): team_in(_m, i, _p[i]))
             if mid in INF.matches:                                   # a Holdout joiner waits for the break (tools/infected.py)
                 INF.roster(mid, pl, lambda i, _m=mid, _p=list(pl): team_in(_m, i, _p[i]))
+            if mid in EXP.matches:                                   # an Expedition joiner gets a crew in the drop-in, else watches (tools/expedition.py)
+                EXP.roster(mid, pl)
             SID_KEEP[new_key] = old_sid                              # the running players' session id stays
             for d in (MATCH_MAP, MATCH_P2P, VOTES, TIMING):
                 if old_key in d and old_key != new_key:
@@ -6315,6 +6319,8 @@ def team_swap_now(mid, slot, tok, want, why):
         SURV.roster(mid, pl, lambda i, _p=pl: team_in(mid, i, _p[i]))
     if mid in INF.matches:
         INF.roster(mid, pl, lambda i, _p=pl: team_in(mid, i, _p[i]))
+    if mid in EXP.matches:
+        EXP.roster(mid, pl)
     n = team_counts_in(mid, pl, dep)
     log("TEAMS swap (%s): %s (match %s slot %d) team %d -> %d IN THE MATCH (its ext applies it; teams now %d v %d)" % (why, tag(tok), mid, slot, cur, want, n[0], n[1]))
     evt("admin-move-team" if why == "admin" else "auto-balance", tag(tok), mid, "team %d -> %d in match (slot %d%s)" % (cur, want, slot, ", host" if slot == 0 else ""))
@@ -7001,6 +7007,22 @@ INT = interrogation.Interrogation(log=log, now=time.time)
 SURV = survivors.Survivors(log=log, now=time.time)
 # Holdout / Infested Raid (tools/infected.py): waves, quotas, ids, kills; the match host runs the infected (op 0xC2)
 INF = infected.Infected(log=log, now=time.time)
+# Expedition (tools/expedition.py): the day, crews, caches, packs, exits, noise; the match host runs the infected (op 0xA4)
+EXP = expedition.Expedition(log=log, now=time.time)
+
+
+def exp_faction(token):
+    """The token's clan side for Expedition crews ("WLF" / "SERAPHITES" / "")."""
+    try:
+        return clan.FACTION_NAMES.get(int((clan_state(token) or {}).get("faction") or 0), "")
+    except Exception:                                             # noqa: BLE001
+        return ""
+
+
+def exp_bottles(mid, token, client_bottles):
+    """Label 33 for the clan day: in an Expedition match only what the player carried OUT counts (the server's ledger, not the client's count)."""
+    got = EXP.banked(mid, token)
+    return client_bottles if got is None else max(0, min(int(got), 200))
 
 # Per-team gun limits: the daemon arbitrates which teammate holds a limited gun - see tools/gunlimit.py. T2R_GUN_LIMITS=0 = off
 # (every claim granted, nothing ever 'full').
@@ -7427,6 +7449,27 @@ def infected_op(pl):
         log("INFECTED rebind ERR", repr(ex))
     return msg(infected.OP_REPLY, INF.event(token, sub, seq, args).encode())
 
+def expedition_op(pl):
+    """Op 0xA4 -> reply frame (0xA5), or None for a bad payload."""
+    req = EXP.parse_request(pl)
+    if not req:
+        return None
+    token, sub, seq, args = req
+    readopt_claim(token)
+    try:                                                          # the token's CURRENT match decides its record (as infected_op)
+        cur = MM.mid_of(token)
+        if cur is not None:
+            with EXP.lock:
+                had = EXP.by_token.get(token)
+                if had != cur and (had is not None or cur in EXP.matches):
+                    if cur in EXP.matches:
+                        EXP.by_token[token] = cur
+                    else:
+                        EXP.by_token.pop(token, None)
+    except Exception as ex:                                       # noqa: BLE001
+        log("EXPEDITION rebind ERR", repr(ex))
+    return msg(expedition.OP_REPLY, EXP.event(token, sub, seq, args).encode())
+
 def surv_rebind(token):
     """As int_rebind: the token's CURRENT match decides which Survivors record it reads (none = on=0)."""
     try:
@@ -7506,6 +7549,7 @@ def abort_award(mid, others, host, why):
     INT.end(mid, 0xFF)
     SURV.end(mid, 0xFF)
     INF.end(mid, 0xFF)
+    EXP.end(mid, 0xFF)
     GL.end(mid)
     evt("abort-award", mid, "host", tag(host) if host else "?", why, "| awarded:", [tag(p) for p in others])
     log("ABORT-AWARD", mid, "host", tag(host) if host else "?", why, "players", [tag(p) for p in others])
@@ -8024,6 +8068,7 @@ def handle_match_end(addr, st, batch):
                 if mid_end: INT.end(mid_end, winner)
                 if mid_end: SURV.end(mid_end, winner)
                 if mid_end: INF.end(mid_end, winner)
+                if mid_end: EXP.end(mid_end, winner)
                 if mid_end: GL.end(mid_end)
                 try: live_save()                            # fuzz seed 243: a restart in the 9 s scoreboard hold re-adopted the ended match as running
                 except Exception as ex: log("live save after match end failed", ex)   # noqa: BLE001
@@ -8177,6 +8222,7 @@ def maybe_game_start(token):
         mode = INT.start(mid, players, map_index(players), team_of, mode=MODEQ.match_mode(mid))
         SURV.start(mid, players, team_of, mode=mode)
         INF.start(mid, players, team_of, mode=mode)
+        EXP.start(mid, players, team_of, mode=mode, faction_of=exp_faction)
         log("MODE", mode, [tag(p) for p in players])
         live_save()
     return True
@@ -8184,7 +8230,7 @@ def maybe_game_start(token):
 # Ext short-connection ops whose payload starts with the 64-hex-char token: each one is proof of life of a player that is already present (PRES).
 # (link hold): a player whose winmm link is down sends no 0x05 / 0x15; the ext's own requests keep the reaper's silence test honest.
 # Before this, only 0xE6 (every 2 s host / 10 s client) and 0xE3 (JIP on) / 0xBA touched PRES; any of these counts now. touch_known never creates a player.
-EXT_PRESENCE_OPS = frozenset({0xAC, 0xC2, 0xBC, 0xCC, 0xD6, 0xE0, 0xE2, 0xE3, 0xE4, 0xE6, 0xE8, 0xEE, 0xEF, 0xBA, 0xDE, 0xCA, 0xB4, 0xB6, 0xD0})
+EXT_PRESENCE_OPS = frozenset({0xAC, 0xA4, 0xC2, 0xBC, 0xCC, 0xD6, 0xE0, 0xE2, 0xE3, 0xE4, 0xE6, 0xE8, 0xEE, 0xEF, 0xBA, 0xDE, 0xCA, 0xB4, 0xB6, 0xD0})
 
 def handle_batch(conn, addr, st, batch):
     ops = [op for op, _ in batch]
@@ -8436,6 +8482,18 @@ def handle_batch(conn, addr, st, batch):
                     rep = modeq_op(pl)
                 except Exception as e:
                     log("MODEQ ERR", addr, repr(e))
+                    rep = None
+                if rep:
+                    conn.sendall(rep)
+        return
+    # --- Expedition (t2r-ext short connection) ---
+    if any(op == expedition.OP_REQ for op in ops):
+        for op, pl in batch:
+            if op == expedition.OP_REQ:
+                try:
+                    rep = expedition_op(pl)
+                except Exception as e:
+                    log("EXPEDITION ERR", addr, e)
                     rep = None
                 if rep:
                     conn.sendall(rep)
