@@ -396,6 +396,16 @@ static void glass_recv(uint32_t from, const uint8_t *buf, uint64_t len);   // gl
 static void glass_tick(void);
 static void install_glass_sync(void);
 static void feature_interrogation_draw(void);                           // interrogation.c (only the persistent 2013 lines - drawn every frame)
+static void feature_survivors_draw(void);                               // survivors.c: the round / score / standing line
+static int surv_hold_respawn(void);                                     // survivors.c: 1 = a Survivors round is live (the host holds every respawn)
+static int inf_hold_respawn(void);                                      // infected.c: 1 = a Holdout wave is live (the host holds every respawn)
+static int inf_coop(void);                                              // infected.c: 1 = Holdout (every player is everyone's teammate)
+static int exp_hold_respawn(void);                                      // expedition.c: 1 = an Expedition run (no respawns: downed + revive only)
+static int exp_crewmate(uint32_t slot, uint32_t me, int *known);        // expedition.c: the server's crews decide who is a teammate
+static void exp_recv(uint8_t type, uint32_t from, const uint8_t *buf, uint64_t len);   // expedition.c: MSG_EXP_DROP (0xB3)
+static void feature_expedition_draw(void);                              // expedition.c: the HUD lines
+static void feature_infected_draw(void);                                // infected.c: the wave line
+static void inf_recv(uint8_t type, uint32_t from, const uint8_t *buf, uint64_t len);   // infected.c: MSG_INF_SPAWN / STATE / KILL (0xB0..0xB2)
 static int int_pair(void);                                              // interrogation.c: the running interrogation pair of ours (1 fists, 2 shiv)
 static int feature_int_hud(void);                                        // interrogation_hud.c: the widget HUD (0 = not in the pak: the text HUD above)
 static const char *mf_mode_label(void);                                 // modepick.c: the mode of this match, upper case (loading / vote / title card)
@@ -3681,6 +3691,8 @@ static int cz_row_of_look(uint64_t look, int which);        // customize_compose
 static int cz_row_of_name(const char *look, int which);
 static uint64_t cz_bag_look_sid(uint64_t look);
 static int cz_spawn_field(char *fld, char saved[0x28], int body);
+static int skin_spawn_field(char *fld, char saved[0x28]);              // skins.c: an outside skin pack's look on our own spawn only
+static int skin_own_look(char out[0x28]);                              // skins.c
 static int cz_spawn_name(int body, const char *look, char out[0x28]);
 static void cz_net_send(uint8_t to);
 static void cz_net_recv(uint32_t slot, const uint8_t *buf, uint64_t len);
@@ -4636,8 +4648,9 @@ static uint64_t own_respawn_hook(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
         static char twin[0x28];
         const char *want = faction_looks_off() ? "-" : fl_name(g_fl.team, g_fl.seq ? g_fl.cur : g_fl.next);
         if (*want == '-' || strlen(want) > 0x27) want = ((const char *(*)(uint32_t))VMA(0x18004C420))(0);
-        static char czn[0x28];
-        if (cz_spawn_name(T2R_US, want, czn)) want = czn;
+        static char czn[0x28], skn[0x28];
+        if (skin_own_look(skn)) want = skn;                             // a skin pack (skins.c) wins over the customize / armour looks
+        else if (cz_spawn_name(T2R_US, want, czn)) want = czn;
         else if (armor_rig_twin_name(want, twin)) want = twin;
         if (strlen(want) <= 0x27) { strncpy(g_intro_look, want, 0x27); g_intro_look[0x27] = 0; }
     }
@@ -4646,7 +4659,7 @@ static uint64_t own_respawn_hook(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
     if (!faction_looks_off() && own && own[0x1e]) fl_art_count((const char *)(own + 0x1e), "own", g_fl.me);
     char saved[0x28];
     char *fld = own ? (char *)own + 0x1e : NULL;
-    int sw = cz_spawn_field(fld, saved, T2R_US) || armor_rig_swap_field(fld, saved, "own (spawn)", *(uint32_t *)VMA(0x180138090));
+    int sw = skin_spawn_field(fld, saved) || cz_spawn_field(fld, saved, T2R_US) || armor_rig_swap_field(fld, saved, "own (spawn)", *(uint32_t *)VMA(0x180138090));
     int orow = fld && fld[0] ? pist_row_of_name(fld) : -1;
     if (orow >= 0) { g_pist_spawn_look = orow; g_pist_spawn_slot = T2R_US; g_pist_own_row = orow; }
     comp_owner_check("before the own spawn");
@@ -15315,6 +15328,8 @@ static int same_team(uint32_t a, uint32_t b) {
 static int is_teammate(uint32_t slot) {
     uint32_t me = *(uint32_t *)VMA(0x180138090);
     if (slot >= T2R_MAX_PEERS || slot == me) return 0;
+    if (inf_coop()) return 1;                    // Holdout (infected.c): everybody against the infected
+    { int known; int c = exp_crewmate(slot, me, &known); if (known) return c; }   // Expedition (expedition.c): crews of 2-3
     return same_team(slot, me);
 }
 // friendly fire: recent throws (any slot) with their target point, for the local protection
@@ -17935,6 +17950,8 @@ static uint64_t recv_hook_body(uint64_t slot, uint64_t type, uint8_t *buf, uint6
     if ((uint8_t)type == MSG_FACTION_LOOK) { faction_look_recv((uint32_t)(uint8_t)slot, buf, len); return 0; }   // ours
     if ((uint8_t)type == 0x59 /* MSG_CUSTOM_LOOK */) { cz_net_recv((uint32_t)(uint8_t)slot, buf, len); return 0; }   // ours: that player's CUSTOMIZE outfit (customize_compose.c)
     if ((uint8_t)type == 0x60 /* MSG_INTERROGATE */) { int_recv((uint32_t)(uint8_t)slot, buf, len); return 0; }   // ours
+    if ((uint8_t)type >= 0xB0 && (uint8_t)type <= 0xB2) { inf_recv((uint8_t)type, (uint32_t)(uint8_t)slot, buf, len); return 0; }   // ours: infected.c spawns / positions / kills
+    if ((uint8_t)type == 0xB3) { exp_recv((uint8_t)type, (uint32_t)(uint8_t)slot, buf, len); return 0; }   // ours: expedition.c, a dead player's pack
     if ((uint8_t)type == 0x7A /* MSG_GLASS */) { glass_recv((uint32_t)(uint8_t)slot, buf, len); return 0; }   // ours: glass.c, a window broke on their screen
     // no friendly fire, whatever the sender's side did (teammates hurt each other after the round ended): a damage message
     // from a teammate is dropped here on the victim's side (the ext's own lethal hits go through g_recv_tramp directly, not through here)
@@ -43398,6 +43415,8 @@ static void respawn_call(uint32_t slot) {
     else xlog("respawn: slot %u request ignored - a grant for it is still in flight (cooldown %.2f s)", slot, cd0);
 }
 static void respawn_host_hook(uint32_t slot) {
+    // Survivors (survivors.c): nobody respawns inside a round; the held requests are granted at the intermission (respawn_call per dead slot)
+    if (match_substate() == 6 && (surv_hold_respawn() || inf_hold_respawn() || exp_hold_respawn())) { static int nh; if (LOGCAP(nh, 40)) xlog("survivors: respawn of slot %u held until the round ends", slot); return; }
     // (8-slot winmm: FUN_1800334d0 compares the slot with 7; its cooldown table lives in .t2r8 (descriptor), see ss_rec)
     if (g_no_spawn_picker || slot > 7 || slot >= T2R_MAX_PEERS || match_substate() != 6 || g_spn_force[slot]) { respawn_call(slot); return; }
     spawners_refresh();
@@ -55437,7 +55456,7 @@ static void marker_draw_hook(void) {
     hud_geom();
     g_marker_tramp();
     LARGE_INTEGER dq0_, dq1_; QueryPerformanceCounter(&dq0_);      // perf30: our HUD draw work (not the engine marker draw above)
-    if (g_frame) { g_draw_frame++; feature_nametags(); feature_notify_draw(); feature_spawn_view(); feature_award_popups(); imm_honours_draw(); feature_armor_hit_icon(); shield_hit_draw(); feature_armor_hud(); feature_melee_free_hud(); feature_wolf_hud(); feature_armor_banner(); feature_supply_counter(); feature_buy_hint(); feature_sub_diag(); feature_spawn_together(); feature_radar_pulses(); sd_radar_draw(); radar_box_frame(); feature_team_figures(); feature_hud_lives(); if (g_draw_frame % 120 == 0) nan_ray_tick(); feature_int_hud(); feature_interrogation_draw(); world_prompt_render("draw"); world_prompt_draw(); world_prompt_grey_draw(); feature_msg_tag_draw(); feature_killfeed_draw(); hc_draw(); feature_lo_warn_draw(); bow_dots_draw(); mdg_bar_draw(); afk_draw(); rayd_draw(); }
+    if (g_frame) { g_draw_frame++; feature_nametags(); feature_notify_draw(); feature_spawn_view(); feature_award_popups(); imm_honours_draw(); feature_armor_hit_icon(); shield_hit_draw(); feature_armor_hud(); feature_melee_free_hud(); feature_wolf_hud(); feature_armor_banner(); feature_supply_counter(); feature_buy_hint(); feature_sub_diag(); feature_spawn_together(); feature_radar_pulses(); sd_radar_draw(); radar_box_frame(); feature_team_figures(); feature_hud_lives(); if (g_draw_frame % 120 == 0) nan_ray_tick(); feature_int_hud(); feature_interrogation_draw(); feature_survivors_draw(); feature_infected_draw(); feature_expedition_draw(); world_prompt_render("draw"); world_prompt_draw(); world_prompt_grey_draw(); feature_msg_tag_draw(); feature_killfeed_draw(); hc_draw(); feature_lo_warn_draw(); bow_dots_draw(); mdg_bar_draw(); afk_draw(); rayd_draw(); }
     QueryPerformanceCounter(&dq1_);
     if (g_pl_counting) { int64_t dd_ = dq1_.QuadPart - dq0_.QuadPart; g_pl_dr_sum += dd_; g_pl_dr_n++; if (dd_ > g_pl_dr_max) g_pl_dr_max = dd_; }
 }
@@ -56356,7 +56375,7 @@ static const struct { const char *name, *img; } MF_MAPS[MF_NMAPS] = {   // = too
     {"Forest", "forest"}, {"Gas Station", "gas-station"}, {"School", "school"}, {"Shipyard", "shipyard"},
     {"Resort", "resort"}, {"Seraphite Camp", "seraphite-camp"}, {"Houses", "houses"}, {"Hospital", "hospital"},
     {"Hardware Store", "hardware"}, {"Motel", "motel"}, {"Hillcrest", "hillcrest-stores"}, {"TV Station", "tv-station"},
-    {"Train Station", "train-station"}, {"Downtown", "downtown"}, {"Lodge", "lodge"},
+    {"Train Station", "train-station"}, {"Downtown", "downtown"}, {"Seattle", "seattle-hub"},
     {"Jackson Suburbs", "jackson-suburbs"}, {"Suburbs", "outpost"}, {"Bookstore (Part I)", "p1-bookstore"},
     {"Hillside", "wilds-houses"}, {"Capitol Hill Shops", "capitol-shops"}, {"Convention Center", "into-the-city"}, {"Overpass", "overpass"}, {"Chase", "chase"}, {"Supermarket", "jackson-market"}, {"Plaza (Part I)", "p1-plaza"}};
 static const char *const MF_BOOSTER[8][2] = {
@@ -69509,7 +69528,7 @@ static volatile LONG g_hm_busy, g_hm_have;   // request in flight / reply waitin
 // the real host stepped down and every client held a silent host for 15 s, then left. Every request carries the arm generation it was
 // asked in; a reply from an older generation is dropped.
 static volatile LONG g_hm_arm_gen, g_hm_rep_gen;
-static uint8_t g_hm_req[66], g_hm_rep[5];
+static uint8_t g_hm_req[66], g_hm_rep[6];          // [5] = the alive mask's high byte (slots 8..15) of a 9..16-slot match, else 0
 static float hm_now(void) {           // winmm's clock: steady_clock seconds (QPC), as float
     LARGE_INTEGER c, f;
     QueryPerformanceCounter(&c);
@@ -69539,8 +69558,9 @@ static DWORD WINAPI hm_worker(LPVOID arg) {
         memcpy(frame + 3, g_hm_req, sizeof g_hm_req);
         char rep[64];
         int got = t2r_rpc(&net, &a, frame, n + 2, rep, sizeof rep, 3000, 1500, 1500, NULL);
-        if (got >= 8 && rep[0] == 6 && rep[1] == 0 && (uint8_t)rep[2] == 0xE7) {
+        if (got >= 8 && (rep[0] == 6 || (rep[0] == 7 && got >= 9)) && rep[1] == 0 && (uint8_t)rep[2] == 0xE7) {
             memcpy(g_hm_rep, rep + 3, 5);
+            g_hm_rep[5] = rep[0] == 7 ? (uint8_t)rep[8] : 0;        // hostmig.py _reply: the high byte of a 9..16-slot alive mask
             res = 1;
             srv_mark_alive();
         }
@@ -69810,7 +69830,7 @@ static void feature_host_migration(void) {
     if (have == 2) { if (++hm_fails >= 2) { uint64_t d = now + t2r_backoff_ms(hm_fails - 1, 1000, 5000); if (next_ask < d) next_ask = d; } }
     else if (have == 1) hm_fails = 0;
     if (have == 1) {
-        int en = g_hm_rep[0], host = g_hm_rep[1], ep = g_hm_rep[2], alive = g_hm_rep[3], st = g_hm_rep[4];
+        int en = g_hm_rep[0], host = g_hm_rep[1], ep = g_hm_rep[2], alive = g_hm_rep[3] | g_hm_rep[5] << 8, st = g_hm_rep[4];
         if (en != srv_on) xlog("host migration: server %s", en ? "supports it" : "does not support it");
         g_hm_alive_mask = (uint32_t)alive; g_hm_alive_ms = now;
         srv_on = en;
@@ -70381,6 +70401,9 @@ static int gl_life_has_tac(void);   // gunlimit.c
 #include "itemspots.c"         // random item spots: one of a few pickups (or none) at hand placed SceneEditor spots, respawning
 #include "interrogation.c"     // 2013 Interrogation mode (server T2R_MODE=interrogation)
 #include "interrogation_hud.c" // its HUD as widgets: INTERROGATIONS bars + padlock stages, ATTACK / DEFEND markers, hold prompt (tools/features/interrogation_hud_widgets.py)
+#include "survivors.c"         // 2013 Survivors mode: rounds without respawns, first to N round wins (server tools/survivors.py, op 0xAC / 0xAD)
+#include "infected.c"          // infected: HOLDOUT waves / INFESTED RAID roamers (server tools/infected.py, op 0xC2 / 0xC3; peer msgs 0xB0..0xB2)
+#include "expedition.c"        // EXPEDITION: the Seattle supply run (server tools/expedition.py, op 0xA4 / 0xA5; peer msg 0xB3)
 #include "modepick.c"          // FIND MATCH -> SUPPLY RAID / INTERROGATION box on the MP menu with live search counts (anim-group.modeBox, daemon op 0xBC / 0xBD)
 #include "nrbox.c"             // No Return supply crate (rl-cache-crate-military) over every supply box, open / close mirrored (re/nr-supply-box.md; t2r-old-supplybox.txt = off)
 #include "overtime.c"          // overtime: the clock does not end a round while a team is out of lives - it goes on until elimination, cap 60 s (re/overtime-1028.md; t2r-no-overtime.txt)
@@ -70413,6 +70436,7 @@ static int ev_prompt_over(void) { return nr_prompt_hover() >= 0; }
 #include "rankbadge.c"         // the rank badge in front of EVERY player name (daemon op 0xBF rank table; lobby rows, vote roster, friends panel, scoreboard): rkb_draw / rkb_tick
 #include "clan13.c"            // the in-game CLAN page: roster / journal / raids from daemon op 0xB6 (to1/clan13, tools/features/clan13_widgets.py)
 #include "achieve_ui.c"         // the in-game ACHIEVEMENTS page over the clan page (to1/clanach, tools/features/achieve_widgets.py)
+#include "skins.c"             // skin packs: an outside skin's look on our own character only (tools/skin_pack.py, tools/skins.json)
 #include "customize.c"         // the CUSTOMIZE page: outfit per faction / sex / category (to1/customize, tools/features/customize_widgets.py, re/customize-1117.md)
 #include "pmunlock.c"          // the post-match UNLOCKS stage: the match's new achievements + CUSTOMIZE items (clan_widgets.py group "unlocks")
 #include "chat.c"             // the in-game chat: MATCH / TEAM / PARTY box between the lives and the parts counters, the ESC menu block + P FRIENDS (chat_widgets.py, re/chat-proposal-1123)
@@ -72511,6 +72535,10 @@ __declspec(dllexport) void t2r_tick(void) {
     PF(bc_tick());                                 // body catcher: 3 s per-frame mesh-instance / LOD / joint diffs from every paired move / down / revive / re-instance (t2r-no-bodycatch.txt = off)
     PF(vz_tick());                              // broken helmet visor: face-shield sub-meshes hidden while g_visor_broken (t2r-no-visor-hide.txt = off)
     PF(feature_interrogation());                  // interrogation.c (does nothing outside Interrogation matches)
+    PF(feature_survivors());                      // survivors.c (does nothing outside Survivors matches)
+    PF(feature_skins());                          // skins.c (reads the installed skin packs once, on a worker)
+    PF(feature_infected());                       // infected.c (does nothing outside Holdout / Infested Raid matches)
+    PF(feature_expedition());                     // expedition.c (does nothing outside Expedition matches)
     PF(feature_modepick());                       // modepick.c: the FIND MATCH mode box
     PF(feature_privlobby());                      // privlobby.c: PRIVATE MATCH pages + the match's private rules
     PF(intvox_tick());                            // intvox.c: the interrogation pairs' voices

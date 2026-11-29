@@ -1,0 +1,8 @@
+[
+  {"id": 0, "key": "supply-raid", "label": "SUPPLY RAID"},
+  {"id": 1, "key": "interrogation", "label": "INTERROGATION"},
+  {"id": 2, "key": "survivors", "label": "SURVIVORS"},
+  {"id": 3, "key": "holdout", "label": "HOLDOUT"},
+  {"id": 4, "key": "infested-raid", "label": "INFESTED RAID"},
+  {"id": 5, "key": "expedition", "label": "EXPEDITION"}
+]
