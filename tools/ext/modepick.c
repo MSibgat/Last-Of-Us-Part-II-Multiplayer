@@ -226,6 +226,8 @@ static const char *mf_mode_label(void) {
     // assignment on (mm=), that comes first; a QUICK MATCH whose mode is not known yet shows no mode instead of the default
     if (g_mdpk_mm >= 0 && g_mdpk_mm < MODE_N) l = MODE_TAB[g_mdpk_mm].label;
     else if (g_int.ok && r13_int_mode()) l = "INTERROGATION";
+    else if (g_sv.ok && g_sv.on && !g_no_surv) l = "SURVIVORS";              // survivors.c: the server said yes for this match
+    else if (g_in.ok && g_in.on && !g_no_inf) l = g_in.raid ? "INFESTED RAID" : "HOLDOUT";   // infected.c: the server said yes for this match
     else if (g_mdpk_queued >= MODE_N && !(g_int.ok && match_substate() == 6)) quick_pending = 1;
     else if (g_mdpk_queued >= 0 && g_mdpk_queued < MODE_N) l = MODE_TAB[g_mdpk_queued].label;   // the mode this player queued for
     // (QUICK MATCH = no pick of its own: the server's yes above names Interrogation, any other match is the default mode)

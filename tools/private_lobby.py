@@ -55,7 +55,7 @@ RULES = {
     "radar": (1, (1, 0), "RADAR"),                                             # 0 = the HUD radar is hidden for everybody
     "glim": (1, (1, 0), "GUN LIMITS"),                                         # 0 = no per-team gun limits (daemon gunlimit)
     # MATCH tab
-    "mode": (0, (0, 1), "MODE"),                                               # row of tools/modes.json: 0 SUPPLY RAID, 1 INTERROGATION
+    "mode": (0, (0, 1, 2, 3, 4), "MODE"),                                      # row of tools/modes.json: 0 SUPPLY RAID, 1 INTERROGATION, 2 SURVIVORS, 3 HOLDOUT, 4 INFESTED RAID
     "time": (0, (0, 5, 10, 15, 20, 30), "MATCH TIME"),                         # minutes, 0 = the mode's default clock (Supply Raid only)
     "teams": (0, (0, 1, 2), "TEAMS"),                                          # 0 BALANCED, 1 HOST ASSIGNS, 2 PLAYERS PICK
     "late": (1, (1, 0), "LATE JOIN"),                                          # lobby members may join the running match

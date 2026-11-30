@@ -133,6 +133,8 @@ import modeq  # per-mode queues (tools/modeq.py, op 0xBC / 0xBD)
 import requeue                                # the queue stays after a match (tools/requeue.py)
 import lobbybook                              # stable search lobbies (tools/lobbybook.py)
 import interrogation                          # Interrogation game mode (tools/interrogation.py, T2R_MODE)
+import survivors                              # Survivors game mode (tools/survivors.py): rounds without respawns
+import infected                               # infected director: HOLDOUT / INFESTED RAID (tools/infected.py)
 import gunlimit                               # per-team gun limits (tools/gunlimit.py): 1 Tactical Shotgun per team
 import social                                 # friends + parties (tools/social.py, op 0xD8/0xD9; re: header of social.py)
 import notices                                # server notices to players: update available / planned restart / free text (tools/notices.py)
@@ -2294,6 +2296,8 @@ def match_end_via_reports(mid, now=None):
     loaded_clear_match(mid, players)
     MM.end(mid)
     INT.end(mid, 0xFF)
+    SURV.end(mid, 0xFF)
+    INF.end(mid, 0xFF)
     GL.end(mid)
     def _free(p0=players[0], m=mid, pl=list(players)):
         MM.drop(m)
@@ -3334,7 +3338,7 @@ SP_MAPS = [  # (display name, image key, level name, key in sp_maps.json)
     ("TV Station", "tv-station", "to1-tv-station", "tv-station"),
     ("Train Station", "train-station", "to1-train-station", "train-station"),   # 12 (took Hardware's level-set slot)
     ("Downtown", "downtown", "to1-downtown", "downtown"),   # 13
-    ("Lodge", "lodge", "to1-lodge", "lodge"),   # 14: RETIRED (not needed; sp_maps.json "retired"): index reserved, never in a pool / build
+    ("Seattle", "seattle-hub", "to1-seattle-hub", "seattle-hub"),   # 14: the whole Seattle Day 1 hub (large modes); took the retired, never built Lodge slot so the pack indices stay put. Not built yet (sp_maps.json "build": false)
     ("Jackson Suburbs", "jackson-suburbs", "to1-jackson-suburbs", "jackson-suburbs"),   # 15
     ("Suburbs", "outpost", "to1-outpost", "outpost"),   # 16
     ("Bookstore (Part I)", "p1-bookstore", "to1-p1-bookstore", "p1-bookstore"),   # 17: TLOU Part I levels (tools/part1/p1_levelset.py)
@@ -3354,7 +3358,7 @@ def _sp_retired():
         spec = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "maps", "sp_maps.json"), encoding="utf-8"))["maps"]
         return {m["key"] for m in spec if not m.get("build")}
     except (OSError, ValueError, KeyError):
-        return {"hardware", "motel", "hillcrest-stores", "tv-station", "lodge"}   # live 170: p1-bookstore ships (was retired in this fallback)
+        return {"hardware", "motel", "hillcrest-stores", "tv-station", "lodge", "seattle-hub"}   # live 170: p1-bookstore ships (was retired in this fallback)
 # Largest team size (players per team) each map is offered for - ONE table for the pool and the vote. A match of n
 # players per team gets the maps with MAX_TEAM >= n only. Base maps are set here; the SP-section maps come from sp_maps.json
 # ("max_team", default 4) with the fallback below when the release host ships daemon.py without tools/maps.
@@ -3415,7 +3419,7 @@ RESPAWNS = {"to1-forest": 16, "to1-gas-station": 11, "to1-school": 11, "to1-ship
             "to1-custom-map-1": 13 if os.environ.get("T2R_HOSPITAL_OLD") == "1" else 16,
             # SP-section maps: 13 = the Hospital template's count (tools/maps/sp_maps.py pak); update after placement
             "to1-hardware": 13, "to1-motel": 13, "to1-hillcrest-stores": 13, "to1-tv-station": 13,
-            "to1-train-station": 15, "to1-downtown": 20, "to1-lodge": 13, "to1-jackson-suburbs": 12, "to1-outpost": 12,
+            "to1-train-station": 15, "to1-downtown": 20, "to1-seattle-hub": 24, "to1-jackson-suburbs": 12, "to1-outpost": 12,
             "to1-p1-bookstore": 14, "to1-wilds-houses": 12, "to1-capitol-shops": 13, "to1-into-the-city": 12,
             "to1-overpass": 17, "to1-chase": 13, "to1-jackson-market": 12, "to1-p1-plaza": 14}
 
@@ -5778,6 +5782,10 @@ class MatchMaker:
             new_key = frozenset(pl)
             if mid in INT.matches:                                   # the joiner's team in the Interrogation record (intel / lockbox / stage reports)
                 INT.roster(mid, pl, lambda i, _m=mid, _p=list(pl): team_in(_m, i, _p[i]))
+            if mid in SURV.matches:                                  # the joiner sits out the running round (tools/survivors.py)
+                SURV.roster(mid, pl, lambda i, _m=mid, _p=list(pl): team_in(_m, i, _p[i]))
+            if mid in INF.matches:                                   # a Holdout joiner waits for the break (tools/infected.py)
+                INF.roster(mid, pl, lambda i, _m=mid, _p=list(pl): team_in(_m, i, _p[i]))
             SID_KEEP[new_key] = old_sid                              # the running players' session id stays
             for d in (MATCH_MAP, MATCH_P2P, VOTES, TIMING):
                 if old_key in d and old_key != new_key:
@@ -6303,6 +6311,10 @@ def team_swap_now(mid, slot, tok, want, why):
         ct[tok] = want
     if mid in INT.matches:
         INT.roster(mid, pl, lambda i, _p=pl: team_in(mid, i, _p[i]))
+    if mid in SURV.matches:
+        SURV.roster(mid, pl, lambda i, _p=pl: team_in(mid, i, _p[i]))
+    if mid in INF.matches:
+        INF.roster(mid, pl, lambda i, _p=pl: team_in(mid, i, _p[i]))
     n = team_counts_in(mid, pl, dep)
     log("TEAMS swap (%s): %s (match %s slot %d) team %d -> %d IN THE MATCH (its ext applies it; teams now %d v %d)" % (why, tag(tok), mid, slot, cur, want, n[0], n[1]))
     evt("admin-move-team" if why == "admin" else "auto-balance", tag(tok), mid, "team %d -> %d in match (slot %d%s)" % (cur, want, slot, ", host" if slot == 0 else ""))
@@ -6985,6 +6997,10 @@ def repick_tick():
 
 # Interrogation mode (T2R_MODE): see tools/interrogation.py and re/interrogation.md
 INT = interrogation.Interrogation(log=log, now=time.time)
+# Survivors mode (tools/survivors.py): the authority for rounds and round wins; clients report their deaths (op 0xAC)
+SURV = survivors.Survivors(log=log, now=time.time)
+# Holdout / Infested Raid (tools/infected.py): waves, quotas, ids, kills; the match host runs the infected (op 0xC2)
+INF = infected.Infected(log=log, now=time.time)
 
 # Per-team gun limits: the daemon arbitrates which teammate holds a limited gun - see tools/gunlimit.py. T2R_GUN_LIMITS=0 = off
 # (every claim granted, nothing ever 'full').
@@ -7380,6 +7396,55 @@ def interrogation_op(pl):
     int_rebind(token)
     return msg(interrogation.OP_REPLY, INT.event(token, sub, seq, args).encode())
 
+def survivors_op(pl):
+    """Op 0xAC -> reply frame (0xAD), or None for a bad payload."""
+    req = SURV.parse_request(pl)
+    if not req:
+        return None
+    token, sub, seq, args = req
+    readopt_claim(token)
+    surv_rebind(token)
+    return msg(survivors.OP_REPLY, SURV.event(token, sub, seq, args).encode())
+
+def infected_op(pl):
+    """Op 0xC2 -> reply frame (0xC3), or None for a bad payload."""
+    req = INF.parse_request(pl)
+    if not req:
+        return None
+    token, sub, seq, args = req
+    readopt_claim(token)
+    try:                                                          # the token's CURRENT match decides its record (as surv_rebind)
+        cur = MM.mid_of(token)
+        if cur is not None:
+            with INF.lock:
+                had = INF.by_token.get(token)
+                if had != cur and (had is not None or cur in INF.matches):
+                    if cur in INF.matches:
+                        INF.by_token[token] = cur
+                    else:
+                        INF.by_token.pop(token, None)
+    except Exception as ex:                                       # noqa: BLE001
+        log("INFECTED rebind ERR", repr(ex))
+    return msg(infected.OP_REPLY, INF.event(token, sub, seq, args).encode())
+
+def surv_rebind(token):
+    """As int_rebind: the token's CURRENT match decides which Survivors record it reads (none = on=0)."""
+    try:
+        cur = MM.mid_of(token)
+        if cur is None:
+            return
+        with SURV.lock:
+            had = SURV.by_token.get(token)
+            if had == cur or (had is None and cur not in SURV.matches):
+                return
+            if cur in SURV.matches:
+                SURV.by_token[token] = cur
+            else:
+                SURV.by_token.pop(token, None)
+        log("SURVIVORS rebind", tag(token), "from match", had, "to", cur if cur in SURV.matches else "none")
+    except Exception as ex:                                       # noqa: BLE001 - the HUD state never breaks the request
+        log("SURVIVORS rebind ERR", repr(ex))
+
 def int_rebind(token):
     """ INT.by_token kept pointing at the player's PREVIOUS match when the new one has no Interrogation record (a Supply Raid
     match, or a join in progress into one): a player who crashed out of a running Interrogation match on Supermarket and joined a Resort match
@@ -7439,6 +7504,8 @@ def abort_award(mid, others, host, why):
     clan_match_ended(others, mid)
     MM.end(mid)
     INT.end(mid, 0xFF)
+    SURV.end(mid, 0xFF)
+    INF.end(mid, 0xFF)
     GL.end(mid)
     evt("abort-award", mid, "host", tag(host) if host else "?", why, "| awarded:", [tag(p) for p in others])
     log("ABORT-AWARD", mid, "host", tag(host) if host else "?", why, "players", [tag(p) for p in others])
@@ -7955,6 +8022,8 @@ def handle_match_end(addr, st, batch):
                 mid_end = MM.mid_of(st["token"])
                 if mid_end: MM.end(mid_end)
                 if mid_end: INT.end(mid_end, winner)
+                if mid_end: SURV.end(mid_end, winner)
+                if mid_end: INF.end(mid_end, winner)
                 if mid_end: GL.end(mid_end)
                 try: live_save()                            # fuzz seed 243: a restart in the 9 s scoreboard hold re-adopted the ended match as running
                 except Exception as ex: log("live save after match end failed", ex)   # noqa: BLE001
@@ -8106,6 +8175,8 @@ def maybe_game_start(token):
             if MM.mid_of(p) is None:
                 HM.depart(p, "left before the start")
         mode = INT.start(mid, players, map_index(players), team_of, mode=MODEQ.match_mode(mid))
+        SURV.start(mid, players, team_of, mode=mode)
+        INF.start(mid, players, team_of, mode=mode)
         log("MODE", mode, [tag(p) for p in players])
         live_save()
     return True
@@ -8113,7 +8184,7 @@ def maybe_game_start(token):
 # Ext short-connection ops whose payload starts with the 64-hex-char token: each one is proof of life of a player that is already present (PRES).
 # (link hold): a player whose winmm link is down sends no 0x05 / 0x15; the ext's own requests keep the reaper's silence test honest.
 # Before this, only 0xE6 (every 2 s host / 10 s client) and 0xE3 (JIP on) / 0xBA touched PRES; any of these counts now. touch_known never creates a player.
-EXT_PRESENCE_OPS = frozenset({0xBC, 0xCC, 0xD6, 0xE0, 0xE2, 0xE3, 0xE4, 0xE6, 0xE8, 0xEE, 0xEF, 0xBA, 0xDE, 0xCA, 0xB4, 0xB6, 0xD0})
+EXT_PRESENCE_OPS = frozenset({0xAC, 0xC2, 0xBC, 0xCC, 0xD6, 0xE0, 0xE2, 0xE3, 0xE4, 0xE6, 0xE8, 0xEE, 0xEF, 0xBA, 0xDE, 0xCA, 0xB4, 0xB6, 0xD0})
 
 def handle_batch(conn, addr, st, batch):
     ops = [op for op, _ in batch]
@@ -8365,6 +8436,30 @@ def handle_batch(conn, addr, st, batch):
                     rep = modeq_op(pl)
                 except Exception as e:
                     log("MODEQ ERR", addr, repr(e))
+                    rep = None
+                if rep:
+                    conn.sendall(rep)
+        return
+    # --- Holdout / Infested Raid (t2r-ext short connection) ---
+    if any(op == infected.OP_REQ for op in ops):
+        for op, pl in batch:
+            if op == infected.OP_REQ:
+                try:
+                    rep = infected_op(pl)
+                except Exception as e:
+                    log("INFECTED ERR", addr, e)
+                    rep = None
+                if rep:
+                    conn.sendall(rep)
+        return
+    # --- Survivors mode (t2r-ext short connection) ---
+    if any(op == survivors.OP_REQ for op in ops):
+        for op, pl in batch:
+            if op == survivors.OP_REQ:
+                try:
+                    rep = survivors_op(pl)
+                except Exception as e:
+                    log("SURVIVORS ERR", addr, e)
                     rep = None
                 if rep:
                     conn.sendall(rep)

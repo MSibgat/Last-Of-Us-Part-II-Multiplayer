@@ -1262,6 +1262,36 @@ SP_MELEE_BANKS += ["wpn-melee-2x4", "wpn-melee-crowbar-one-hand", "wpn-melee-lea
 if os.environ.get("T2R_SP_MELEE_BANKS", "1") != "0":
     MP_LEVEL_ADDS += ["sound-bank " + b for b in SP_MELEE_BANKS]
 MP_LEVEL_ADDS.append("sound-bank gbl-fight")                             # takedown clips' own impact sounds (tools/ctxsfx_gen.py)
+
+# Infected in matches (tools/ext/infected.c, tools/infected.py: HOLDOUT / INFESTED RAID). Build flag T2R_INFECTED=1 (default OFF until the
+# infected networking has been playtested). Every MP map then loads the archetype art of the first roster (runners + clickers, ~150 MB:
+# models ~96 MB, animation packs ~53 MB, all in sp-common / common, mounted in MP); stalkers, shamblers and bloaters come later (their
+# smallest SP sets carry 100-170 MB each). Sources: runnermilitia from wat-explore-start-script (its only infected), clickers from the No
+# Return arenas t2r-infected-corridor / t2r-police-basement-survival-script (minus their chain prop infected-chain-block, an SP world pak),
+# animation packs from starlight-all-infected-anims (the cancelled MP's own infected anim level). The spawn looks: INFECTED_LOOKS.
+INFECTED_ON = os.environ.get("T2R_INFECTED", "0") == "1"
+INFECTED_LOOKS = {"runner": ["runnermilitia-male-01"], "clicker": ["clickerfall-male-02", "clickerfall-female-02"]}    # = tools/ext/infected.c INF_LOOK
+INFECTED_MODEL_ACTORS = [
+    "base-female-collision-infected", "clicker-muscle-tendon", "runnermilitia-male-01-kit", "clicker-female-head-01-axe-center", "clicker-female-kit",
+    "clicker-male-head-01-axe-center", "clicker-male-kit", "clickerfall-female-02-legs", "clickerfall-female-02-legs-upleg-l",
+    "clickerfall-female-02-legs-upleg-r", "clickerfall-female-02-torso", "clickerfall-female-collar", "clickerfall-female-head-01",
+    "clickerfall-female-head-02-gun-center", "clickerfall-female-head-02-gun-l", "clickerfall-female-head-02-gun-r", "clickerfall-male-02-legs",
+    "clickerfall-male-02-legs-upleg-l", "clickerfall-male-02-torso", "clickerfall-male-02-torso-loarm-l", "clickerfall-male-02-torso-uparm-l",
+    "clickerfall-male-02-torso-uparm-r", "clickerfall-male-collar", "clickerfall-male-head-02", "clickerfall-male-head-02-gun-center",
+    "clickerfall-male-head-02-gun-l", "clickerfall-male-head-02-gun-r", "gore-clicker-female-body-pieces", "gore-clicker-gun-head-eliminated",
+    "gore-clicker-male-body-pieces", "infected-skel"
+]
+INFECTED_ANIM_ACTORS = [
+    "anim-runner", "anim-clicker", "anim-inf-shared", "anim-inf-melee", "anim-inf-melee-runner-male", "anim-inf-melee-runner-female",
+    "anim-runr-stlkr-shared", "anim-melee-inf-runner-t2", "anim-melee-inf-clicker-t2", "anim-melee-inf-shared-t2", "anim-melee-player-shared-inf-t2",
+    "anim-melee-ellie-inf-t2", "anim-melee-abby-inf-t2"
+]
+INFECTED_BANKS = ["inf-runner-shared", "inf-clicker-shared", "inf-rnnrstlkrclkr-shared", "inf-rnnrstlkr-shared", "inf-stlkrclkr-shared"]
+INFECTED_VOX = ["any-runner-male", "any-clicker-male", "any-clicker-female"]
+if INFECTED_ON:
+    MP_LEVEL_ADDS += ["actor " + a for a in INFECTED_MODEL_ACTORS + INFECTED_ANIM_ACTORS if "actor " + a not in MP_LEVEL_ADDS]
+    MP_LEVEL_ADDS += ["sound-bank " + b for b in INFECTED_BANKS] + ["vox-character " + c for c in INFECTED_VOX]
+    MP_LEVEL_ADDS += ["symbol =infected-runner-militia="] + ["symbol " + lk for v in INFECTED_LOOKS.values() for lk in v]
 # First-Aid / revive foley as an ENGINE event (ext esfx_play: sfx-craft-health-kit-fast on the body, native occlusion / reverb / mix). The global `hud`
 # level already carries gbl-crafting (re/sp-parity.md); listing it here too is the same belt-and-braces as gbl-fight above. T2R_ENGINE_SFX_BANK=0 = off.
 if os.environ.get("T2R_ENGINE_SFX_BANK", "1") != "0":
