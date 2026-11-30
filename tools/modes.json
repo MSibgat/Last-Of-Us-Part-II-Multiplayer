@@ -1,0 +1,5 @@
+[
+  {"id": 0, "key": "supply-raid", "label": "SUPPLY RAID"},
+  {"id": 1, "key": "interrogation", "label": "INTERROGATION"},
+  {"id": 2, "key": "survivors", "label": "SURVIVORS"}
+]
