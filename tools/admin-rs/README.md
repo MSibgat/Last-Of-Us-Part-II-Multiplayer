@@ -7,7 +7,8 @@ admin action (kick, ban / unban, notices, restart, team rules, clan reset / rest
 
 The database is opened read-only (`SQLITE_OPEN_READ_ONLY`, `query_only`). The only writes are the ones admin.py makes:
 `<db dir>/bans.txt` (+ `.bak-admin`), `<db dir>/admin-actions.log`, a report's `meta.json` (handled flag), `<update-data>/news.json`
-(+ `news-backups/`). Everything else goes to the daemon's loopback admin listener.
+(+ `news-backups/`). Everything else goes to the daemon's loopback admin listener. The TELEMETRY tab adds one file of its own:
+`admin-telemetry.db` (see below), never `t2r.db`.
 
 ## Flags
 
@@ -21,6 +22,50 @@ to `~/t2r-live`):
 - `--static` (default `tools/admin_site/static`): the page files.
 - `--launcher` (default `release/launcher`): the launcher's `src/` and `assets/` the CLAN and PATCH NOTES frames reuse (`/launcher/...`).
 
+Two for the TELEMETRY tab:
+
+- `--telemetry-db` (default `<db dir>/admin-telemetry.db`): where the per-minute samples go.
+- `--do-token-file`: a file holding a DigitalOcean API token. Without it the DigitalOcean part of the tab says it is off.
+
+## TELEMETRY tab
+
+A background thread (nice 10) samples once a minute and keeps 30 days of per-minute values in `admin-telemetry.db`:
+
+- From the daemon log (the one `--daemon-log` follows): players online and peak, queue, matches, TCP connections, polls (`STATUS`);
+  daemon RSS, heap, SQLite memory and threads (`MEM`); lock held %, lock count, held and waited ms, and held / waited / count per call
+  site (`DB-LOCK`); waits and holds of 2 s or more, waits of 6 s or more, the longest of each (`DB-WAIT`, `DB-HOLD`); client stall
+  reports (`PERF`: stalls of 250 ms+ and 1 s+, worst stall, frame time, VRAM over budget, host penalty); errors by type; log lines.
+- From `/proc` of the machine it runs on: CPU busy / I/O wait / steal, load, memory, swap, network in / out, disk use of the db folder.
+
+Only numbers are stored. An error type is the log tag plus a class from a fixed list (`TCP reset`, `START-MATCH broken pipe`,
+`EVT socket lost`, ...), so player names, IPs and Steam ids in the lines never reach the store or the page. `CHAT` lines are skipped.
+
+On its first start it reads the older logs too (`daemon.log.N` and `log-archive/daemon-*.log.gz` next to the live log, dated by their
+`# daemon ...` header line), so the graphs start with the days of logs the server still has. After a restart it carries on from the
+last minute it saved.
+
+`GET /api/telemetry?range=1h|6h|24h|3d|7d|30d` returns at most 360 points per series (averages, per-minute rates or maxima, by kind),
+the top 8 error types and lock call sites (+ `other`) and the totals for the tables. The page refreshes it every 30 s.
+
+### DigitalOcean graphs
+
+`GET /api/telemetry-do?range=...` asks the DigitalOcean monitoring API for every droplet on the account (CPU, load, memory, public
+bandwidth, disk) and caches the answer for 2 minutes (the droplet list for 10). Droplets without the monitoring agent are listed with
+a note instead of graphs.
+
+The token stays on the server: it is read from the token file for each fetch, sent only to `api.digitalocean.com`, and never written
+to a log, a response or the browser. The admin refuses a token file that other users can read or that belongs to another user.
+
+1. In the DigitalOcean control panel create a token with **custom scopes, read only**: `droplet:read` and `monitoring:read`.
+2. On the server, as the user that runs the admin site, store it outside any git checkout without putting it in the shell history:
+   ```
+   mkdir -p ~/.config/t2r && chmod 700 ~/.config/t2r
+   (umask 077; read -rs T && printf %s "$T" > ~/.config/t2r/do-token; unset T)
+   ```
+3. Add `--do-token-file $HOME/.config/t2r/do-token` to the admin's command line and restart it.
+
+The repository's `.gitignore` also ignores files named `do-token` / `*.do-token`.
+
 ## Build
 
 In WSL (Arch, with the `rust-musl` and `musl` packages; the binary is static, so it runs on fra's Ubuntu regardless of its glibc):
@@ -31,7 +76,7 @@ CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --target x86_64-unkn
 cargo test --release --target x86_64-unknown-linux-musl
 ```
 
-The binary is `target/x86_64-unknown-linux-musl/release/t2r-admin` (about 5 MB).
+The binary is `target/x86_64-unknown-linux-musl/release/t2r-admin` (about 9.5 MB; the TLS client for the DigitalOcean API is most of the growth).
 
 ## Deploy on fra
 

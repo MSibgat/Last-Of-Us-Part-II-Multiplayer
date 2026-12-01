@@ -2,10 +2,10 @@
 // Twelve Weeks admin: single page, polls the local API every 3 s; a view is only re-rendered when its HTML changed (no flicker).
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const TABS = ["overview", "players", "matches", "teams", "clans", "reports", "chat", "logs", "notes", "wiki"];
-const TITLES = { overview: "OVERVIEW", players: "PLAYERS", matches: "MATCHES", teams: "TEAMS", clans: "CLANS", reports: "REPORTS", chat: "CHAT", logs: "LOGS", notes: "PATCH NOTES", wiki: "WIKI" };
+const TABS = ["overview", "players", "matches", "teams", "clans", "reports", "chat", "logs", "notes", "wiki", "telemetry"];
+const TITLES = { overview: "OVERVIEW", players: "PLAYERS", matches: "MATCHES", teams: "TEAMS", clans: "CLANS", reports: "REPORTS", chat: "CHAT", logs: "LOGS", notes: "PATCH NOTES", wiki: "WIKI", telemetry: "TELEMETRY" };
 const POLL_MS = 3000;
-const S = { route: { tab: "overview", arg: "" }, paused: false, q: "", logQ: "", logLevel: "all", logFile: "0", logQuiet: true, logFollow: true, chatQ: "", chatKind: "", last: {}, ov: null, timer: null, busy: 0, ovp: null, gen: 0, fileView: {} };
+const S = { route: { tab: "overview", arg: "" }, paused: false, q: "", logQ: "", logLevel: "all", logFile: "0", logQuiet: true, logFollow: true, chatQ: "", chatKind: "", telRange: "6h", tel: null, telAt: 0, telDo: null, telDoRange: "", tipPlot: null, last: {}, ov: null, timer: null, busy: 0, ovp: null, gen: 0, fileView: {} };
 
 function dur(s) {
   if (s == null) return "-";
@@ -628,6 +628,262 @@ function viewWiki() {
 function notesDirty() { const f = $("#nwframe"); try { return !!(f && f.contentWindow.NewsEd && f.contentWindow.NewsEd.dirty()); } catch (e) { return false; } }
 window.addEventListener("beforeunload", e => { if (notesDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
+const TEL_RANGES = [["1h", "LAST HOUR"], ["6h", "LAST 6 HOURS"], ["24h", "LAST 24 HOURS"], ["3d", "LAST 3 DAYS"], ["7d", "LAST 7 DAYS"], ["30d", "LAST 30 DAYS"]];
+const SERIES = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+const OTHER = "#6f6b60";
+const CH = {};
+const CW = 600, CHH = 150;
+
+function niceStep(m) {
+  const raw = m / 4, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const k of [1, 2, 2.5, 5, 10]) if (k * p >= raw) return k * p;
+  return 10 * p;
+}
+function fmtNum(v, unit) {
+  if (v == null || !isFinite(v)) return "-";
+  const a = Math.abs(v);
+  const s = a >= 100 ? Math.round(v).toLocaleString() : a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : a === 0 ? "0" : v.toFixed(3);
+  return !unit ? s : unit === "%" ? s + "%" : s + " " + unit;
+}
+function fmtTick(v) {
+  const a = Math.abs(v);
+  if (a >= 1e6) return +(v / 1e6).toFixed(1) + "M";
+  if (a >= 1e4) return +(v / 1e3).toFixed(1) + "k";
+  return String(+v.toFixed(a < 1 ? 3 : a < 10 ? 2 : 0));
+}
+function tLabel(t, iv) {
+  const d = new Date(t * 1000);
+  if (iv >= 86400 || (d.getHours() === 0 && d.getMinutes() === 0)) return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function tFull(t) { return new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
+function xTicks(x0, x1) {
+  const span = x1 - x0, off = -new Date().getTimezoneOffset() * 60;
+  const iv = [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800].find(v => v >= span / 6) || 604800;
+  const out = [];
+  for (let t = Math.ceil((x0 + off) / iv) * iv - off; t < x1; t += iv) out.push(t);
+  return { iv, ticks: out };
+}
+function lastVal(pts) { for (let i = pts.length - 1; i >= 0; i--) if (pts[i][1] != null) return pts[i][1]; return null; }
+function nearest(pts, t) {
+  let lo = 0, hi = pts.length - 1;
+  if (hi < 0) return -1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (pts[m][0] < t) lo = m + 1; else hi = m; }
+  if (lo > 0 && Math.abs(pts[lo - 1][0] - t) <= Math.abs(pts[lo][0] - t)) lo--;
+  return lo;
+}
+
+function chart(id, title, series, o) {
+  o = o || {};
+  const x0 = o.x0, x1 = o.x1, unit = o.unit || "";
+  const xp = t => ((t - x0) / (x1 - x0)) * CW;
+  const has = series.filter(s => s.pts.some(p => p[1] != null));
+  let max = 0;
+  if (o.stack) {
+    const n = has.length ? has[0].pts.length : 0;
+    for (let i = 0; i < n; i++) max = Math.max(max, has.reduce((a, s) => a + (s.pts[i][1] || 0), 0));
+  } else for (const s of has) for (const p of s.pts) if (p[1] != null && p[1] > max) max = p[1];
+  if (o.ref != null) max = Math.max(max, o.ref);
+  const step = o.fixed ? o.fixed / 4 : niceStep(max > 0 ? max : 1);
+  const top = o.fixed || step * Math.max(1, Math.ceil((max > 0 ? max : 1) / step - 1e-9));
+  const yp = v => CHH - (Math.min(v, top) / top) * CHH;
+  let svg = "", labels = "";
+  for (let k = 0; k * step <= top + 1e-9; k++) {
+    const v = k * step, y = yp(v);
+    svg += `<line x1="0" x2="${CW}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${k === 0 ? "rgba(220,220,214,.3)" : "rgba(220,220,214,.09)"}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+    labels += `<div class="tch-y" style="top:${(y / CHH * 100).toFixed(2)}%">${fmtTick(v)}</div>`;
+  }
+  if (o.ref != null && o.ref > 0) svg += `<line x1="0" x2="${CW}" y1="${yp(o.ref).toFixed(1)}" y2="${yp(o.ref).toFixed(1)}" stroke="#a8a292" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`;
+  const xt = xTicks(x0, x1);
+  xt.ticks.forEach((t, i) => { labels += `<div class="tch-x${i % 2 ? " odd" : ""}" style="left:${(xp(t) / CW * 100).toFixed(2)}%">${esc(tLabel(t, xt.iv))}</div>`; });
+  if (o.stack && has.length) {
+    const n = has[0].pts.length, base = new Array(n).fill(0);
+    for (const s of has) {
+      const topv = s.pts.map((p, i) => p[1] == null ? null : base[i] + p[1]);
+      let i = 0;
+      while (i < n) {
+        if (topv[i] == null) { i++; continue; }
+        let j = i;
+        while (j + 1 < n && topv[j + 1] != null) j++;
+        let up = "", dn = "";
+        for (let k = i; k <= j; k++) up += (k === i ? "M" : "L") + xp(s.pts[k][0]).toFixed(1) + " " + yp(topv[k]).toFixed(1);
+        for (let k = j; k >= i; k--) dn += "L" + xp(s.pts[k][0]).toFixed(1) + " " + yp(base[k]).toFixed(1);
+        svg += `<path d="${up}${dn}Z" fill="${s.color}" stroke="none"/>`;
+        i = j + 1;
+      }
+      s.pts.forEach((p, k) => { if (p[1] != null) base[k] += p[1]; });
+    }
+  } else {
+    for (const s of has) {
+      let d = "", pen = false, run = 0;
+      for (const p of s.pts) {
+        if (p[1] == null) { if (pen && run === 1) d += "h0.01"; pen = false; run = 0; continue; }
+        d += (pen ? "L" : "M") + xp(p[0]).toFixed(1) + " " + yp(p[1]).toFixed(1);
+        pen = true; run++;
+      }
+      if (pen && run === 1) d += "h0.01";
+      svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+    }
+  }
+  CH[id] = { x0, x1, top, unit, stack: !!o.stack, tol: o.tol || (x1 - x0) / 25, series: has };
+  const lv = has.length === 1 ? lastVal(has[0].pts) : null;
+  const legend = series.length > 1 || o.ref != null ? `<div class="tch-lg">${series.length > 1 ? series.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") : ""}${o.ref != null ? `<span><i class="ref"></i>${esc(o.refName || "limit")}</span>` : ""}</div>` : "";
+  const empty = has.length ? "" : '<div class="tch-empty">NO DATA IN THIS RANGE</div>';
+  const now = lv != null ? `<span class="tch-now">${esc(fmtNum(lv, unit))}</span>` : unit ? `<span class="tch-now faint">${esc(unit)}</span>` : "";
+  return `<div class="tch"><div class="tch-h"><b>${esc(title)}</b>${now}</div>${legend}` +
+    `<div class="tch-plot" data-ch="${esc(id)}"><svg viewBox="0 0 ${CW} ${CHH}" preserveAspectRatio="none" aria-hidden="true">${svg}</svg>${labels}${empty}<div class="tch-cross" hidden></div><div class="tch-tip" hidden></div></div></div>`;
+}
+
+function chartHide() {
+  if (!S.tipPlot) return;
+  S.tipPlot.querySelectorAll(".tch-dot").forEach(x => x.remove());
+  S.tipPlot.querySelectorAll(".tch-cross, .tch-tip").forEach(x => { x.hidden = true; });
+  S.tipPlot = null;
+}
+function chartHover(e) {
+  const p = e.target && e.target.closest ? e.target.closest(".tch-plot") : null;
+  if (S.tipPlot !== p) chartHide();
+  if (!p) return;
+  const c = CH[p.dataset.ch];
+  if (!c || !c.series.length) return;
+  const r = p.getBoundingClientRect(), f = (e.clientX - r.left) / r.width;
+  if (!(f >= 0 && f <= 1)) return;
+  const t = c.x0 + f * (c.x1 - c.x0);
+  let at = null;
+  const rows = [];
+  for (const s of c.series) {
+    const i = nearest(s.pts, t);
+    if (i < 0 || Math.abs(s.pts[i][0] - t) > c.tol) continue;
+    if (at == null) at = s.pts[i][0];
+    rows.push({ s, v: s.pts[i][1] });
+  }
+  S.tipPlot = p;
+  p.querySelectorAll(".tch-dot").forEach(x => x.remove());
+  const cross = p.querySelector(".tch-cross"), tip = p.querySelector(".tch-tip");
+  if (at == null) { cross.hidden = true; tip.hidden = true; return; }
+  const fx = (at - c.x0) / (c.x1 - c.x0);
+  cross.hidden = false;
+  cross.style.left = (fx * 100).toFixed(2) + "%";
+  let total = 0;
+  const lines = rows.map(rw => { total += rw.v || 0; return `<div><span><i style="background:${rw.s.color}"></i>${esc(rw.s.name)}</span><b>${esc(fmtNum(rw.v, c.unit))}</b></div>`; });
+  if (c.stack && rows.length > 1) lines.push(`<div class="tt-sum"><span>total</span><b>${esc(fmtNum(total, c.unit))}</b></div>`);
+  tip.innerHTML = `<div class="tt">${esc(tFull(at))}</div>` + lines.join("");
+  tip.hidden = false;
+  const left = fx * r.width, flip = left > r.width / 2;
+  tip.style.left = flip ? "" : (left + 12) + "px";
+  tip.style.right = flip ? (r.width - left + 12) + "px" : "";
+  if (c.stack) return;
+  for (const rw of rows) {
+    if (rw.v == null) continue;
+    const dot = document.createElement("i");
+    dot.className = "tch-dot";
+    dot.style.left = (fx * 100).toFixed(2) + "%";
+    dot.style.top = ((1 - Math.min(rw.v, c.top) / c.top) * 100).toFixed(2) + "%";
+    dot.style.background = rw.s.color;
+    p.appendChild(dot);
+  }
+}
+document.addEventListener("pointermove", chartHover);
+document.documentElement.addEventListener("pointerleave", chartHide);
+
+function telPts(d, key, src) {
+  const v = (src || d.series)[key];
+  return v ? v.map((y, i) => [d.from + i * d.step + d.step / 2, y]) : [];
+}
+function telMax(pts) { let m = null; for (const p of pts) if (p[1] != null && (m == null || p[1] > m)) m = p[1]; return m; }
+
+function viewTelemetry(d, dd) {
+  if (!d) return '<div class="empty">LOADING TELEMETRY</div>';
+  if (!d.ok) return note(d.error || "Telemetry is not available.", true);
+  const st = d.status || {}, o = { x0: d.from, x1: d.from + d.n * d.step, tol: d.step };
+  const ser = (key, name, ci) => ({ name, color: SERIES[ci], pts: telPts(d, key) });
+  const one = key => [ser(key, "value", 0)];
+  const with_ = extra => Object.assign({}, o, extra);
+  let h = "";
+  if (st.phase === "backfill") h += note(`Reading older daemon logs into the telemetry store: ${st.filesDone} of ${st.filesTotal} files done. Older graphs fill in as it goes.`);
+  if (st.error) h += note(st.error, true);
+  if (!d.series["log.lines"] && !d.series["host.load1"]) h += note("Nothing recorded in this range yet. The admin site samples once a minute; the first points appear about two minutes after it starts.");
+  const players = telPts(d, "players"), peak = telMax(telPts(d, "players_max")), held = lastVal(telPts(d, "db.held_pct")), wmax = telMax(telPts(d, "db.wait_max"));
+  const et = d.errors.table || [], errTotal = et.reduce((a, r) => a + r.count, 0), cov = d.covered || 0;
+  const stalls = d.totals ? d.totals["perf.stalls1s"] : null, rss = lastVal(telPts(d, "mem.rss")), cpu = lastVal(telPts(d, "host.cpu")), on = lastVal(players);
+  h += '<div class="facts">' +
+    fact("ONLINE", on == null ? "-" : Math.round(on), peak == null ? "" : "peak " + Math.round(peak) + " in range") +
+    fact("DB LOCK HELD", held == null ? "-" : fmtNum(held, "%"), wmax == null ? "no wait of 2 s or more" : "longest wait " + (wmax / 1000).toFixed(1) + " s", wmax != null && wmax >= 6000 ? "bad" : held != null && held >= 25 ? "warn" : "") +
+    fact("ERRORS / MIN", cov ? fmtNum(errTotal / cov) : "-", Math.round(errTotal).toLocaleString() + " in range") +
+    fact("STALLS 1 S+", stalls == null ? "-" : Math.round(stalls).toLocaleString(), "reported in range") +
+    fact("DAEMON RSS", rss == null ? "-" : Math.round(rss) + " MB", "") +
+    fact("HOST CPU", cpu == null ? "-" : fmtNum(cpu, "%"), st.ncpu ? st.ncpu + " cores" : "") +
+    "</div>";
+  const stack = (grp, title, unit, id) => {
+    const series = (grp.top || []).map((k, i) => ({ name: k, color: k === "other" ? OTHER : SERIES[i % SERIES.length], pts: telPts(d, k, grp.series) }));
+    return chart(id, title, series, with_({ unit, stack: true }));
+  };
+  h += '<div class="sec"><h3>GAME SERVER <span class="faint">(daemon log, per minute)</span></h3><div class="tgrid">' +
+    chart("g-players", "Players online", [ser("players", "average", 0), ser("players_max", "peak", 1)], o) +
+    chart("g-queue", "Queue and matches", [ser("queue", "in queue", 0), ser("matches", "matches", 1)], o) +
+    stack(d.errors, "Errors by type", "/min", "g-errors") +
+    chart("g-lines", "Log lines", one("log.lines"), with_({ unit: "/min" })) +
+    "</div></div>";
+  h += '<div class="sec"><h3>ERROR TYPES <span class="faint">(total in range; the tag is the daemon\'s log tag, the type comes from the error text)</span></h3>' +
+    (et.length ? '<div class="tbl" style="--cols:1fr 110px 110px"><div class="tr th"><span>TYPE</span><span>COUNT</span><span>PER MIN</span></div>' +
+      et.map(r => `<div class="tr"><span>${esc(r.type)}</span><span>${Math.round(r.count).toLocaleString()}</span><span>${cov ? esc(fmtNum(r.count / cov)) : "-"}</span></div>`).join("") + "</div>" : '<div class="empty">NO ERRORS IN THIS RANGE</div>') + "</div>";
+  const tb = d.sites.table || [];
+  h += '<div class="sec"><h3>DATABASE LOCK <span class="faint">(DB-LOCK, DB-WAIT and DB-HOLD lines)</span></h3><div class="tgrid">' +
+    chart("db-held", "Lock held (share of time)", one("db.held_pct"), with_({ unit: "%" })) +
+    chart("db-slow", "Waits and holds of 2 s or more", [ser("db.slow_waits", "waits", 0), ser("db.waits_6s", "waits 6 s+", 1), ser("db.slow_holds", "holds", 2)], with_({ unit: "/min" })) +
+    chart("db-max", "Longest wait and hold", [ser("db.wait_max", "wait", 0), ser("db.hold_max", "hold", 1)], with_({ unit: "ms" })) +
+    stack(d.sites, "Lock time held by call site", "ms/min", "db-sites") +
+    "</div>" +
+    (tb.length ? '<h3 style="margin-top:18px">CALL SITES <span class="faint">(total in range)</span></h3><div class="tbl" style="--cols:1fr 100px 110px 110px"><div class="tr th"><span>SITE</span><span>LOCKS</span><span>HELD</span><span>WAITED</span></div>' +
+      tb.map(r => `<div class="tr"><span>${esc(r.site)}</span><span>${Math.round(r.n).toLocaleString()}</span><span>${(r.held / 1000).toFixed(1)} s</span><span>${(r.waited / 1000).toFixed(1)} s</span></div>`).join("") + "</div>" : "") +
+    "</div>";
+  h += '<div class="sec"><h3>CLIENTS <span class="faint">(PERF reports from players\' games)</span></h3><div class="tgrid">' +
+    chart("c-stalls", "Frame stalls", [ser("perf.stalls250", "250 ms+", 0), ser("perf.stalls1s", "1 s+", 1)], with_({ unit: "/min" })) +
+    chart("c-worst", "Worst stall", one("perf.worst"), with_({ unit: "ms" })) +
+    chart("c-reports", "Reports", [ser("perf.reports", "reports", 0), ser("perf.vram", "VRAM over budget", 1), ser("perf.penalized", "host penalty", 2)], with_({ unit: "/min" })) +
+    chart("c-frame", "Average frame time", one("perf.frame"), with_({ unit: "ms" })) +
+    "</div></div>";
+  h += '<div class="sec"><h3>DAEMON PROCESS <span class="faint">(STATUS and MEM lines)</span></h3><div class="tgrid">' +
+    chart("p-mem", "Daemon memory", [ser("mem.rss", "RSS", 0), ser("mem.heap", "heap", 1), ser("mem.sqlite", "SQLite", 2)], with_({ unit: "MB" })) +
+    chart("p-threads", "Daemon threads", one("mem.threads"), o) +
+    chart("p-tcp", "TCP connections", one("tcp"), o) +
+    chart("p-polls", "Polls per status line", one("polls"), o) +
+    "</div></div>";
+  h += '<div class="sec"><h3>HOST <span class="faint">(the machine the admin site runs on, from /proc)</span></h3><div class="tgrid">' +
+    chart("h-cpu", "CPU", [ser("host.cpu", "busy", 0), ser("host.iowait", "I/O wait", 1), ser("host.steal", "steal", 2)], with_({ unit: "%", fixed: 100 })) +
+    chart("h-load", "Load (1 min)", one("host.load1"), with_({ ref: st.ncpu || null, refName: "cores" })) +
+    chart("h-mem", "Memory used", one("host.mem_used_pct"), with_({ unit: "%", fixed: 100 })) +
+    chart("h-net", "Network", [ser("host.net_rx", "in", 0), ser("host.net_tx", "out", 1)], with_({ unit: "Mbit/s" })) +
+    chart("h-swap", "Swap used", one("host.swap_used_mb"), with_({ unit: "MB" })) +
+    chart("h-disk", "Disk used", one("host.disk_used_pct"), with_({ unit: "%", fixed: 100 })) +
+    "</div></div>";
+  return h + viewDo(dd);
+}
+
+function viewDo(dd) {
+  let h = '<div class="sec"><h3>DIGITALOCEAN <span class="faint">(monitoring API, every droplet on the account)</span></h3>';
+  if (!dd) return h + '<div class="empty">LOADING</div></div>';
+  if (!dd.ok) return h + note(dd.error || "DigitalOcean graphs are not available.", dd.configured !== false) + "</div>";
+  const o = { x0: dd.from, x1: dd.to };
+  const with_ = extra => Object.assign({}, o, extra);
+  const line = (name, ci, a) => ({ name, color: SERIES[ci], pts: (a || []).map(p => [p[0], p[1]]) });
+  for (const x of dd.droplets) {
+    const mem = x.memoryMb >= 1024 ? +(x.memoryMb / 1024).toFixed(1) + " GB" : x.memoryMb + " MB";
+    h += `<h3 style="margin-top:14px">${esc(x.name)} <span class="faint">${esc(x.region)} · ${esc(x.vcpus)} vCPU · ${esc(mem)} · ${esc(x.diskGb)} GB disk</span></h3>`;
+    if (x.error) h += note(x.error, true);
+    if (!x.monitoring) { h += note("This droplet has no DigitalOcean monitoring agent, so there are no graphs for it. Installing the agent (do-agent) turns them on."); continue; }
+    const id = "do-" + x.id;
+    h += '<div class="tgrid">' +
+      chart(id + "-cpu", "CPU", [line("busy", 0, x.cpu)], with_({ unit: "%", fixed: 100 })) +
+      chart(id + "-load", "Load", [line("1 min", 0, x.load1), line("5 min", 1, x.load5)], with_({ ref: x.vcpus || null, refName: "vCPUs" })) +
+      chart(id + "-mem", "Memory used", [line("used", 0, x.mem)], with_({ unit: "%", fixed: 100 })) +
+      chart(id + "-bw", "Public bandwidth", [line("in", 0, x.rx), line("out", 1, x.tx)], with_({ unit: "Mbit/s" })) +
+      chart(id + "-disk", "Disk used", [line("used", 0, x.disk)], with_({ unit: "%", fixed: 100 })) +
+      "</div>";
+  }
+  return h + "</div>";
+}
+
 // ---------------------------------------------------------------- routing / polling
 function parseRoute() {
   const h = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
@@ -651,6 +907,7 @@ function renderToolbar() {
       `<select class="tool-in" id="ll">${[["all", "ALL LINES"], ["evt", "EVENTS"], ["warn", "WARNINGS + ERRORS"], ["err", "ERRORS ONLY"]].map(([v, n]) => `<option value="${v}" ${S.logLevel === v ? "selected" : ""}>${n}</option>`).join("")}</select>` +
       `<select class="tool-in" id="lf"></select><span class="tg ${S.logQuiet ? "on" : ""}" id="lquiet"><i></i>HIDE NOISE</span><span class="tg ${S.logFollow ? "on" : ""}" id="lfollow"><i></i>FOLLOW</span>`;
   }
+  if (t === "telemetry") h = `<select class="tool-in" id="trange">${TEL_RANGES.map(([v, n]) => `<option value="${v}" ${S.telRange === v ? "selected" : ""}>${n}</option>`).join("")}</select>`;
   const tb = $("#toolbar");
   if (S.last.toolbar !== h + t) { S.last.toolbar = h + t; tb.innerHTML = h; }
   document.querySelectorAll(".mi").forEach(b => b.classList.toggle("active", b.dataset.tab === mainTab(r)));
@@ -743,6 +1000,24 @@ async function refresh(force) {
       html = null;
     }
     else if (r.tab === "chat") html = viewChat(await tp);
+    else if (r.tab === "telemetry") {
+      if (!force && S.tel && Date.now() - S.telAt < 30000) html = null;
+      else {
+        S.telAt = Date.now();
+        const rg = S.telRange;
+        const dp = api("/api/telemetry-do?range=" + rg).catch(e => ({ ok: false, error: "DigitalOcean graphs: " + e.message }));
+        const d = await api("/api/telemetry?range=" + rg);
+        if (!live()) return;
+        S.tel = d;
+        if (S.telDoRange !== rg) S.telDo = null;
+        html = viewTelemetry(d, S.telDo);
+        dp.then(dd => {
+          if (S.route.tab !== "telemetry" || S.telRange !== rg || S.tel !== d) return;
+          S.telDo = dd; S.telDoRange = rg;
+          setHTML($("#body"), "body", viewTelemetry(d, dd));
+        });
+      }
+    }
     else if (r.tab === "logs") {
       const d = await tp;
       if (!live()) return;
@@ -978,6 +1253,7 @@ document.addEventListener("change", e => {
   if (e.target.id === "ck") { S.chatKind = e.target.value; refresh(true); }
   if (e.target.id === "ll") { S.logLevel = e.target.value; refresh(true); }
   if (e.target.id === "lf") { S.logFile = e.target.value; refresh(true); }
+  if (e.target.id === "trange") { S.telRange = e.target.value; refresh(true); }
 });
 document.addEventListener("keydown", e => {
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);

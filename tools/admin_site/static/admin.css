@@ -299,3 +299,26 @@ body.srv-test .bar { border-bottom-color: #d9822b; box-shadow: inset 0 -2px 0 #d
 /* REPORTS sub tabs (bug reports / player reports) */
 .subtabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
 .subtabs .btn.main .warn { color: #6a4c10; }
+.tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px; }
+.tch { border: 1px solid var(--line); background: var(--bg); padding: 12px 14px 8px; min-width: 0; }
+.tch-h { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.tch-h b { font-family: var(--ui); font-weight: 600; font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tch-now { font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tch-lg { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+.tch-lg span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.tch-lg i, .tch-tip i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.tch-lg i.ref { width: 14px; height: 0; border-top: 1px dashed var(--dim); border-radius: 0; }
+.tch-plot { position: relative; height: 150px; margin: 6px 4px 22px 44px; touch-action: pan-y; }
+.tch-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.tch-y { position: absolute; left: -44px; width: 38px; text-align: right; transform: translateY(-50%); font-size: 11px; line-height: 1; color: var(--faint); font-variant-numeric: tabular-nums; pointer-events: none; }
+.tch-x { position: absolute; top: 100%; margin-top: 5px; transform: translateX(-50%); font-size: 11px; line-height: 1; color: var(--faint); white-space: nowrap; pointer-events: none; }
+.tch-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: var(--ui); font-size: 12px; letter-spacing: .16em; color: var(--faint); }
+.tch-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line2); pointer-events: none; }
+.tch-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
+.tch-tip { position: absolute; top: 0; z-index: 5; min-width: 160px; max-width: 300px; background: #000; border: 1px solid var(--line2); padding: 7px 10px; font-size: 12px; line-height: 1.5; pointer-events: none; }
+.tch-tip div { display: flex; justify-content: space-between; gap: 14px; white-space: nowrap; }
+.tch-tip span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.tch-tip b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.tch-tip .tt { color: var(--faint); margin-bottom: 2px; }
+.tch-tip .tt-sum { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 3px; }
+@media (max-width: 700px) { .tch-x.odd { display: none; } .tch-plot { margin-left: 38px; } .tch-y { left: -38px; width: 33px; } }

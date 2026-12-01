@@ -11,6 +11,7 @@ use sha2::Sha256;
 
 use crate::py;
 use crate::store::Admin;
+use crate::telemetry::Telemetry;
 use crate::timeutil;
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; frame-ancestors 'self'";
@@ -27,6 +28,8 @@ pub struct Config {
     pub site_url: String,
     pub static_dir: PathBuf,
     pub launcher_root: Option<PathBuf>,
+    pub telemetry_db: PathBuf,
+    pub do_token_file: Option<PathBuf>,
 }
 
 type FileSig = Option<(i64, i64, u64, u64)>;
@@ -35,6 +38,7 @@ pub struct App {
     pub cfg: Config,
     pub live: Admin,
     pub test: Option<Admin>,
+    pub tel: Arc<Telemetry>,
     csp: String,
     fails: Mutex<HashMap<String, (u32, f64)>>,
     users: Mutex<(FileSig, Arc<HashMap<String, String>>)>,
@@ -269,10 +273,12 @@ impl App {
             Some((scheme, host)) => format!("{}; frame-src 'self' {}://{}", CSP, scheme, host),
             None => CSP.to_string(),
         };
+        let tel = Arc::new(Telemetry::new(cfg.telemetry_db.clone(), cfg.do_token_file.clone()));
         App {
             cfg,
             live,
             test,
+            tel,
             csp,
             fails: Mutex::new(HashMap::new()),
             users: Mutex::new((None, Arc::new(HashMap::new()))),
@@ -719,6 +725,8 @@ impl App {
                 }
             }
             "/api/news" => self.json(200, &self.live.news_get()),
+            "/api/telemetry" => self.result(self.tel.query(&qs("range", "6h"))),
+            "/api/telemetry-do" => self.result(self.tel.do_query(&qs("range", "6h"))),
             "/api/logs" => {
                 let raw = qs("n", "300");
                 let n = match py::to_int(&Value::String(raw.clone())) {

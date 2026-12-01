@@ -15,6 +15,7 @@ mod privstub;
 use privstub as private;
 mod py;
 mod store;
+mod telemetry;
 mod timeutil;
 
 use std::convert::Infallible;
@@ -42,7 +43,7 @@ const USAGE: &str = "usage: t2r-admin --db <t2r.db> [--port 7010] [--bind 127.0.
   [--daemon host:port] [--admin-url http://127.0.0.1:7011] [--status-file F] [--update-data <dir>] [--users F]
   [--tunnel-host H]... [--allow-host H]... [--web-secret F] [--web-admins F] [--site-url https://twelve-weeks.com]
   [--test-db F] [--test-admin-url http://127.0.0.1:7111] [--test-daemon-log F] [--test-daemon 127.0.0.1:7101]
-  [--static tools/admin_site/static] [--launcher release/launcher]";
+  [--static tools/admin_site/static] [--launcher release/launcher] [--telemetry-db F] [--do-token-file F]";
 
 struct Args {
     vals: std::collections::HashMap<String, String>,
@@ -62,7 +63,7 @@ impl Args {
 fn parse_args() -> Result<Args, String> {
     let single = [
         "db", "port", "daemon-log", "reports", "daemon", "admin-url", "status-file", "update-data", "bind", "users", "web-secret", "web-admins",
-        "test-db", "test-admin-url", "test-daemon-log", "test-daemon", "site-url", "static", "launcher",
+        "test-db", "test-admin-url", "test-daemon-log", "test-daemon", "site-url", "static", "launcher", "telemetry-db", "do-token-file",
     ];
     let multi = ["tunnel-host", "allow-host"];
     let mut a = Args { vals: Default::default(), multi: Default::default() };
@@ -290,8 +291,12 @@ fn main() {
             site_url: a.get("site-url", "https://twelve-weeks.com"),
             static_dir: PathBuf::from(a.get("static", "tools/admin_site/static")),
             launcher_root: launcher.join("assets").is_dir().then_some(launcher),
+            telemetry_db: a.vals.get("telemetry-db").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| ddir.join("admin-telemetry.db")),
+            do_token_file: a.vals.get("do-token-file").filter(|s| !s.is_empty()).map(PathBuf::from),
         };
         let app = Arc::new(App::new(cfg, live, test));
+        let tl = app.clone();
+        telemetry::start(app.tel.clone(), Box::new(move || tl.live.cur_log()), ddir.clone());
         println!("Twelve Weeks admin site: http://{}:{}/   (db {}, read-only; LAN logins from {})", bind, port, db, users.display());
         // timed bans: drop ended bans.txt lines once a minute (live and test site)
         let sweep = app.clone();

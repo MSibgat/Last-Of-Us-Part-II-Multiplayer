@@ -60,6 +60,8 @@ site/assets/
 *.stdout
 *.stderr
 admin-secret.txt
+do-token
+*.do-token
 t2r-status.json
 reports/
 .env
